@@ -9,22 +9,19 @@ stock Soulbrandt (tested with 0.2.1).
 > **Offline only.** The app refuses to change anything while the game is online. Back up your save before using
 > anything that edits your character or inventory. Use it at your own risk.
 
-## Requirements
-
-- Windows, 64-bit Python 3 with tkinter (the normal python.org installer has it)
-- Soulbrandt with the US version of the game (BLUS30443)
-
-No extra Python packages are needed.
-
 ## Use
 
-1. Put `Demons_Tools_Classic.pyw` anywhere and double-click it.
-2. Press **Start game** (it finds Soulbrandt.exe, or asks where it is), or start Soulbrandt yourself.
+1. Download the zip from the Releases page and unzip it anywhere.
+2. Double-click `Demons_Tools_Classic.exe`.
+3. Press **Start game** (it finds Soulbrandt.exe, or asks where it is), or start Soulbrandt yourself.
    The window attaches by itself and says so at the top.
-3. Tick what you want. Things that need a loaded character take effect once you are in game.
-4. Hotkeys are set on the **Hotkeys** tab (none are set by default) and work while the game has the focus.
+4. Tick what you want. Things that need a loaded character take effect once you are in game.
+5. Hotkeys are set on the **Hotkeys** tab (none are set by default) and work while the game has the focus.
 
-Settings, hotkeys, your saved spots and a log are written next to the program
+You need Soulbrandt with the US version of the game (BLUS30443). Windows may warn about the exe because the program
+reads and writes another program's memory; that is how it works.
+
+Settings, hotkeys, your saved spots and a log are written next to the exe
 (`soulbrandt_cheats_settings.json`, `demons_tools_keys.json`, `demons_tools_spots.json`, `soulbrandt_cheats.log`).
 
 ## What it does
@@ -77,6 +74,15 @@ PNGs of any square size, any .ico), and it draws plain circles and uses the defa
 - Inspired by SilkySouls and SilkySouls2 by borgCode. The debug-menu research owes a lot to gibbed's
   DemonsSoulsDebug.
 - Not affiliated with FromSoftware, Sony, Bluepoint or the Soulbrandt authors. Demon's Souls is a trademark of its owners.
+
+## For developers
+
+To run from source instead of the exe, you need 64-bit Python 3 with tkinter (the python.org installer has it) and
+no other packages: double-click `Demons_Tools_Classic.pyw`.
+
+To build the exe, double-click `build_exe.bat` on Windows. It installs PyInstaller and writes
+`dist\Demons_Tools_Classic.exe`. Keep the exe next to `Demons_Tools_Classic.ico` and the `images` folder: the program
+looks for them, and saves its settings, in the folder the exe is in.
 
 ## License
 
