@@ -73,11 +73,14 @@ LONGEST_FRAME = 0.2             # seconds: never ask the game to jump further
 SIGNATURE_AT = 0x016D6008   # the text "Player No Dead" in the US executable
 SIGNATURE = "Player No Dead".encode("utf-16-be")
 
-ICON_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Demons_Tools_Classic.ico")
-KEYS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "demons_tools_keys.json")
-LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "soulbrandt_cheats.log")
-SETTINGS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "soulbrandt_cheats_settings.json")
-SPOTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "demons_tools_spots.json")
+# the folder the program lives in: next to the .exe when it is a built program, else next to this file
+APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+
+ICON_PATH = os.path.join(APP_DIR, "Demons_Tools_Classic.ico")
+KEYS_PATH = os.path.join(APP_DIR, "demons_tools_keys.json")
+LOG_PATH = os.path.join(APP_DIR, "soulbrandt_cheats.log")
+SETTINGS_PATH = os.path.join(APP_DIR, "soulbrandt_cheats_settings.json")
+SPOTS_PATH = os.path.join(APP_DIR, "demons_tools_spots.json")
 GAME_EXE = "Soulbrandt.exe"
 LINKS = {   # what the top of the window says
     "closed": ("Game not running", "#e0584f"),
@@ -4762,7 +4765,7 @@ def save_settings(settings):
 
 def search_places():
     home = os.path.expanduser("~")
-    places = [os.path.dirname(os.path.abspath(__file__))]
+    places = [APP_DIR]
     for parent in (home, os.path.join(home, "OneDrive")):
         places += [os.path.join(parent, n) for n in ("Desktop", "Downloads", "Documents", "Games")]
     places += ["%s:\\Games" % d for d in "CDEF"]
@@ -6351,7 +6354,7 @@ class Window:
         if getattr(self, "balls_loaded", False):
             return self.ball_images
         self.balls_loaded, self.ball_images = True, None
-        here = os.path.dirname(os.path.abspath(__file__))
+        here = APP_DIR
         try:
             images = {}
             for key, name in BALL_FILES.items():
