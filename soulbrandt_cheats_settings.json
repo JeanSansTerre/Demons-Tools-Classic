@@ -1,0 +1,14 @@
+{
+ "start_weapon": {
+  "name": "Adjudicator's Shield",
+  "infusion": "None",
+  "upgrade": "0"
+ },
+ "noclip_speed": 10.0,
+ "speed": 2.0,
+ "warp": "Nexus",
+ "main_position": [
+  130,
+  130
+ ]
+}
