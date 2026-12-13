@@ -1,0 +1,8 @@
+__pycache__/
+*.log
+soulbrandt_cheats_settings.json
+demons_tools_keys.json
+demons_tools_spots.json
+build/
+dist/
+*.spec
