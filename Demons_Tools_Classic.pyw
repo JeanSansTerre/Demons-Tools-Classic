@@ -5547,51 +5547,52 @@ def download_file(url, path, size=None, digest=None):
         raise UpdateError("The download does not match its checksum.")
 
 
-SWAP_SCRIPT = """@echo off
-rem Demon's Tools Classic update: wait for the old program to end, put the new exe in its place, start it.
-set /a tries=0
-:wait
-tasklist /FI "PID eq %UPD_PID%" 2>nul | find "%UPD_PID%" >nul
-if errorlevel 1 goto swap
-set /a tries+=1
-if %tries% gtr 60 goto fail
-ping -n 2 127.0.0.1 >nul
-goto wait
-:swap
-set /a tries=0
-:again
-move /Y "%UPD_NEW%" "%UPD_EXE%" >nul 2>&1
-if not errorlevel 1 goto done
-set /a tries+=1
-if %tries% gtr 40 goto fail
-ping -n 2 127.0.0.1 >nul
-goto again
-:done
-start "" "%UPD_EXE%"
-(goto) 2>nul & del "%~f0"
-:fail
-exit /b 1
-"""
+def old_copy_path(exe_path):
+    return exe_path + ".old"
 
 
-def launch_swap(exe_path, staged_path):
-    """Start the helper that swaps the exe once this program has exited. The paths travel in the environment, so
-    names with accents are no problem."""
-    folder = tempfile.mkdtemp(prefix="demons_tools_update_")
-    script = os.path.join(folder, "update.bat")
-    with open(script, "w", newline="\r\n") as f:
-        f.write(SWAP_SCRIPT)
+def swap_and_restart(exe_path, staged_path):
+    """Put the new exe in place of the running one and start it. Windows lets a running program be renamed (not
+    deleted), so: running exe -> .old, new exe -> its name, start it. The new copy waits for this one to close and
+    removes the .old file on its next starts."""
+    old = old_copy_path(exe_path)
+    try:
+        os.remove(old)                          # left over from an earlier update
+    except OSError:
+        pass
+    if os.path.exists(old):
+        old = "%s.%d.old" % (exe_path, int(time.time()))
+    os.replace(exe_path, old)
+    try:
+        os.replace(staged_path, exe_path)
+    except OSError:
+        os.replace(old, exe_path)               # put the running one back so nothing is lost
+        raise
     env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI") and k != "_MEIPASS2"}
-    env.update(UPD_PID=str(os.getpid()), UPD_EXE=exe_path, UPD_NEW=staged_path, PYINSTALLER_RESET_ENVIRONMENT="1")
-    flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(subprocess, "DETACHED_PROCESS", 0x8)
-             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200))
-    subprocess.Popen(["cmd", "/c", script], env=env, creationflags=flags, close_fds=True,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"   # the new copy unpacks its own files
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0x8) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+    subprocess.Popen([exe_path, "--after-update"], env=env, cwd=os.path.dirname(exe_path), creationflags=flags,
+                     close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def remove_old_copies(exe_path):
+    """Delete the .old files an update leaves behind (once the old program has closed)."""
+    folder, name = os.path.split(exe_path)
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for other in names:
+        if other.startswith(name + ".") and other.endswith(".old"):
+            try:
+                os.remove(os.path.join(folder, other))
+            except OSError:
+                pass
 
 
 def install_update(release):
-    """Download the new exe next to the running one (as <name>.new) and set up the swap. Only for the built exe:
-    returns once the helper is waiting."""
+    """Download the new exe next to the running one (as <name>.new), swap it in and start it. Only for the built
+    exe: the window closes afterwards."""
     if not release.get("exe_url"):
         raise UpdateError("The release has no %s to download." % EXE_NAME)
     staged = os.path.join(APP_DIR, EXE_NAME + ".new")
@@ -5608,7 +5609,7 @@ def install_update(release):
         except OSError:
             pass
         raise
-    launch_swap(sys.executable, staged)
+    swap_and_restart(sys.executable, staged)
     log("update to %s staged, restarting" % release["version"])
 
 
@@ -6821,7 +6822,19 @@ def main():
     # Two copies would fight over the flags and the console.
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     mutex = kernel32.CreateMutexW(None, False, "SoulbrandtNoDamage")   # held until exit
-    if ctypes.get_last_error() == 183:   # ERROR_ALREADY_EXISTS
+    taken = ctypes.get_last_error() == 183                              # ERROR_ALREADY_EXISTS
+    if taken and "--after-update" in sys.argv:   # started by an update: the old copy is still closing, give it time
+        for _ in range(100):
+            kernel32.CloseHandle(mutex)
+            time.sleep(0.2)
+            mutex = kernel32.CreateMutexW(None, False, "SoulbrandtNoDamage")
+            taken = ctypes.get_last_error() == 183
+            if not taken:
+                break
+    if getattr(sys, "frozen", False):            # the copy an update left behind
+        threading.Thread(target=lambda: [remove_old_copies(sys.executable), time.sleep(5),
+                                         remove_old_copies(sys.executable)], daemon=True).start()
+    if taken:
         return fail("The cheats are already running (maybe the old script's black window). Close that first.")
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)    # sharp text on scaled screens

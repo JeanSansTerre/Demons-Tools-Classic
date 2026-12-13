@@ -23,7 +23,7 @@ reads and writes another program's memory; that is how it works.
 
 **Updates:** the window shows its version at the bottom. **Check for updates** asks GitHub for the latest release, only
 when you press it, and nothing else in the program goes online. If there is a newer version the button becomes
-**Update to x.y.z**: it downloads the new exe, closes the window, swaps it in and starts it again. Your
+**Update to x.y.z**: it downloads the new exe, swaps it in, closes the window and starts the new one. Your
 settings, hotkeys and saved spots are kept. (Run from the `.pyw` instead of the exe, the button opens the
 download page.)
 
