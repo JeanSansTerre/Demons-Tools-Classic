@@ -9,8 +9,6 @@ stock Soulbrandt (tested with 0.2.1).
 > **Offline only.** The app refuses to change anything while the game is online. Back up your save before using
 > anything that edits your character or inventory. Use it at your own risk.
 
-<img width="562" height="465" alt="Capture d&#39;écran 2026-12-05 020949" src="https://github.com/user-attachments/assets/b9903c48-3218-464b-b0de-7c288a63e92f" />
-
 ## Use
 
 1. Download the zip from the Releases page and unzip it anywhere.
@@ -22,6 +20,12 @@ stock Soulbrandt (tested with 0.2.1).
 
 You need Soulbrandt with the US version of the game (BLUS30443). Windows may warn about the exe because the program
 reads and writes another program's memory; that is how it works.
+
+**Updates:** the window shows its version at the bottom. **Check for updates** asks GitHub for the latest release, only
+when you press it, and nothing else in the program goes online. If there is a newer version the button becomes
+**Update to x.y.z**: it downloads the release, closes the window, swaps in the new exe and starts it again. Your
+settings, saved spots and own pictures are kept. (Run from the `.pyw` instead of the exe, the button opens the
+download page.)
 
 Settings, hotkeys, your saved spots and a log are written next to the exe
 (`soulbrandt_cheats_settings.json`, `demons_tools_keys.json`, `demons_tools_spots.json`, `soulbrandt_cheats.log`).
@@ -82,7 +86,12 @@ PNGs of any square size, any .ico), and it draws plain circles and uses the defa
 To run from source instead of the exe, you need 64-bit Python 3 with tkinter (the python.org installer has it) and
 no other packages: double-click `Demons_Tools_Classic.pyw`.
 
-To build the exe, double-click `build_exe.bat` on Windows. It installs PyInstaller and writes
+**Publishing a version:** upload the changed files, then on GitHub choose **Releases, Draft a new release**, type a tag
+such as `v1.1.0` and publish. The workflow in `.github/workflows/release.yml` puts that version into the program, builds
+the exe on a Windows machine, zips it with the icon, pictures, README and LICENSE, and attaches the zip to the release.
+The in-app update button downloads that zip, so keep one `.zip` per release.
+
+To build the exe yourself, double-click `build_exe.bat` on Windows. It installs PyInstaller and writes
 `dist\Demons_Tools_Classic.exe`. Keep the exe next to `Demons_Tools_Classic.ico` and the `images` folder: the program
 looks for them, and saves its settings, in the folder the exe is in.
 
