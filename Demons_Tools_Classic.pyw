@@ -6780,9 +6780,6 @@ class Window:
                 self.update_text.set("Version %s is available." % value["version"])
                 self.update_button.configure(text="Update to %s" % value["version"] if getattr(sys, "frozen", False)
                                              else "Open download page")
-                notes = value["notes"].splitlines()
-                if notes:
-                    self.message.set("New in %s: %s" % (value["version"], " ".join(l.strip() for l in notes if l.strip())[:300]))
             else:
                 self.update_text.set("You have the latest version.")
         elif kind == "restart":
