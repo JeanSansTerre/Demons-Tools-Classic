@@ -5615,6 +5615,9 @@ def install_update(release):
 # ---------------------------------------------------------------- window
 
 BANNER_RED = "#6e1c1c"                    # the top band of the window
+# the window around the tabs is darker than the tabs' contents, so the boxes stand out from the bottom row
+COLOURS = {"bg": "#0f0f0f", "card": "#1d1d1b", "panel": "#2e2e2b", "hi": "#44443f", "text": "#f0e5d1",
+           "muted": "#8f8878", "red": "#9a2b2b", "gold": "#d9b26a", "field": "#0c0c0c", "line": "#5b574d"}
 
 
 class PickList:
@@ -5670,24 +5673,24 @@ class Window:
         root.title("Demon's Tools Classic")
         self.apply_style()
         root.resizable(False, False)
-        outer = ttk.Frame(root, padding=10)
+        outer = ttk.Frame(root, padding=10, style="Outer.TFrame")
         outer.grid()
 
-        head = ttk.Frame(outer)
+        head = ttk.Frame(outer, style="Outer.TFrame")
         head.grid(row=0, column=0, sticky="ew")
         self.link = tk.StringVar(value=LINKS[engine.link][0])
-        self.link_label = ttk.Label(head, textvariable=self.link, foreground=LINKS[engine.link][1])
+        self.link_label = ttk.Label(head, textvariable=self.link, foreground=LINKS[engine.link][1], style="Outer.TLabel")
         self.link_label.pack(side="left")
         ttk.Button(head, text="Find game", command=lambda: self.send("find", None)).pack(side="right")
         ttk.Button(head, text="Start game", command=self.start).pack(side="right", padx=6)
         self.info = tk.StringVar(value=engine.info)
-        ttk.Label(outer, textvariable=self.info, width=62, wraplength=420).grid(row=1, column=0, sticky="w",
+        ttk.Label(outer, textvariable=self.info, width=62, wraplength=420, style="Outer.TLabel").grid(row=1, column=0, sticky="w",
                                                                              pady=(2, 6))
 
-        holder = ttk.Frame(outer)
+        holder = ttk.Frame(outer, style="Outer.TFrame")
         holder.grid(row=2, column=0, sticky="ew")
         holder.columnconfigure(0, weight=1)
-        tab_bar = ttk.Frame(holder)
+        tab_bar = ttk.Frame(holder, style="Outer.TFrame")
         tab_bar.grid(row=0, column=0, sticky="w")
         book = ttk.Notebook(holder)
         book.grid(row=1, column=0, sticky="ew")
@@ -5728,19 +5731,19 @@ class Window:
         book.bind("<<NotebookTabChanged>>", lambda e: self.paint_tabs(book))
         self.paint_tabs(book)
 
-        bottom = ttk.Frame(outer)
+        bottom = ttk.Frame(outer, style="Outer.TFrame")
         bottom.grid(row=3, column=0, sticky="ew", pady=(6, 0))
         self.hotkeys = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bottom, text="Hotkeys on", variable=self.hotkeys,
+        ttk.Checkbutton(bottom, text="Hotkeys on", variable=self.hotkeys, style="Outer.TCheckbutton",
                         command=lambda: self.send("hotkeys", self.hotkeys.get())).pack(side="left")
         self.on_top = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bottom, text="Keep on top", variable=self.on_top,
+        ttk.Checkbutton(bottom, text="Keep on top", variable=self.on_top, style="Outer.TCheckbutton",
                         command=lambda: root.attributes("-topmost", self.on_top.get())).pack(side="left", padx=10)
         ttk.Button(bottom, text="Switch everything off",
                    command=lambda: self.send("all_off", None)).pack(side="right")
         self.message = tk.StringVar(value="")
         ttk.Label(outer, textvariable=self.message, wraplength=420, justify="left",
-                  foreground="#8a8a8a").grid(
+                  foreground="#8a8a8a", style="Outer.TLabel").grid(
             row=4, column=0, sticky="w", pady=(6, 0))
         self.build_updater(outer, 5)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -5795,39 +5798,54 @@ class Window:
         return self.ttk.Button(parent, text=text, width=width, command=lambda: self.send("action", (action,)))
 
     def build_hotkeys(self, frame):
-        """Every action with its hotkey and a 'Set key' button: the one place where keys are chosen."""
+        """Every action with its hotkey and a 'Set key' button: the one place where keys are chosen. One small tab
+        per tab of the app, drawn like the main tabs (red when chosen)."""
         tk, ttk = self.tk, self.ttk
         ttk.Label(frame, text="Click Set key, then press the key. Esc cancels, Delete removes it.",
-                  foreground="#8a8a8a").pack(anchor="w")
-        holder = ttk.Frame(frame)
-        holder.pack(fill="both", expand=True, pady=(6, 0))
-        try:
-            background = ttk.Style().lookup("TFrame", "background") or "#f0f0f0"
-        except Exception:
-            background = "#f0f0f0"
-        canvas = tk.Canvas(holder, width=410, height=400, highlightthickness=0, background=background)
-        bar = ttk.Scrollbar(holder, orient="vertical", command=canvas.yview)
-        inner = ttk.Frame(canvas)
-        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=inner, anchor="nw")
-        canvas.configure(yscrollcommand=bar.set)
-        canvas.pack(side="left", fill="both", expand=True)
-        bar.pack(side="right", fill="y")
-        scroll = lambda e: canvas.yview_scroll(int(-e.delta / 120), "units")
-        canvas.bind("<Enter>", lambda e: canvas.bind_all("<MouseWheel>", scroll))
-        canvas.bind("<Leave>", lambda e: canvas.unbind_all("<MouseWheel>"))
-        line = 0
-        for group in TABS:
-            actions = [a for a, _, g, _ in ACTIONS if g == group]
-            if not actions:
-                continue
-            ttk.Label(inner, text=group.upper(), foreground="#d9b26a").grid(row=line, column=0, columnspan=3, sticky="w", pady=(10 if line else 0, 2))
-            line += 1
-            for action in actions:
-                ttk.Label(inner, text=self.labels[action], width=30).grid(row=line, column=0, sticky="w")
-                ttk.Label(inner, textvariable=self.key_labels[action], width=16).grid(row=line, column=1, sticky="w")
-                ttk.Button(inner, text="Set key", width=8, command=lambda a=action: self.send("capture", a)).grid(row=line, column=2, pady=1)
-                line += 1
+                  foreground="#8a8a8a").grid(row=0, column=0, columnspan=3, sticky="w")
+        bar = ttk.Frame(frame)
+        bar.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        stack = ttk.Frame(frame, padding=(0, 8, 0, 0))
+        stack.grid(row=2, column=0, columnspan=3, sticky="nsew")
+        groups = [g for g in TABS if any(grp == g for _, _, grp, _ in ACTIONS)]
+        self.key_pages, self.key_tab_buttons = {}, {}
+        for group in groups:
+            page = ttk.Frame(stack)
+            page.grid(row=0, column=0, sticky="nw")
+            for line, action in enumerate(a for a, _, g, _ in ACTIONS if g == group):
+                ttk.Label(page, text=self.labels[action], width=30).grid(row=line, column=0, sticky="w")
+                ttk.Label(page, textvariable=self.key_labels[action], width=16).grid(row=line, column=1, sticky="w")
+                ttk.Button(page, text="Set key", width=8,
+                           command=lambda a=action: self.send("capture", a)).grid(row=line, column=2, pady=1)
+            self.key_pages[group] = page
+        for index, group in enumerate(groups):
+            label = tk.Label(bar, text=group, padx=10, pady=3, cursor="hand2", highlightthickness=1,
+                             highlightbackground=COLOURS["line"], font=self.tab_font)
+            label.pack(side="left", padx=(0 if index == 0 else 3, 0))
+            label.bind("<Button-1>", lambda e, g=group: self.show_key_page(g))
+            label.bind("<Enter>", lambda e, g=group: self.paint_key_tabs(hover=g))
+            label.bind("<Leave>", lambda e: self.paint_key_tabs())
+            self.key_tab_buttons[group] = label
+        self.show_key_page(groups[0] if groups else None)
+
+    def show_key_page(self, group):
+        """Show one page only: the others are taken off the screen (a shorter page would not cover a longer one)."""
+        self.key_page = group
+        for name, page in self.key_pages.items():
+            if name == group:
+                page.grid(row=0, column=0, sticky="nw")
+            else:
+                page.grid_remove()
+        self.paint_key_tabs()
+
+    def paint_key_tabs(self, hover=None):
+        for group, label in self.key_tab_buttons.items():
+            if group == self.key_page:
+                label.configure(bg=COLOURS["red"], fg="#ffffff")
+            elif group == hover:
+                label.configure(bg=COLOURS["panel"], fg=COLOURS["text"])
+            else:
+                label.configure(bg=COLOURS["card"], fg=COLOURS["muted"])
 
     def build_player(self, frame):
         tk, ttk = self.tk, self.ttk
@@ -6061,9 +6079,9 @@ class Window:
             if name == chosen:
                 label.configure(bg="#9a2b2b", fg="#ffffff")
             elif name == hover:
-                label.configure(bg="#2e2e2b", fg="#d8cfbd")
+                label.configure(bg=COLOURS["panel"], fg=COLOURS["text"])
             else:
-                label.configure(bg="#141414", fg="#8f8878")
+                label.configure(bg=COLOURS["bg"], fg=COLOURS["muted"])
 
     def style_title_bar(self, win, caption=BANNER_RED, text="#f0e6d2", border="#2b0a0a"):
         """The window's own title bar in red with cream lettering (Windows 11; Windows 10 only gets its dark mode).
@@ -6087,7 +6105,9 @@ class Window:
             pass
 
     def apply_style(self):
-        """Dark, grey and red, with a serif face: after the game's own menus. Never allowed to stop the app."""
+        """Dark, grey and red, after the game's own menus, in a plain sans-serif face. The tabs' contents sit on a
+        slightly lighter, framed card; the window around them is darker. Every field, button and frame shows one
+        line only (clam's inner light and dark lines are set to the fill colour). Never allowed to stop the app."""
         ttk, root = self.ttk, self.root
         self.tab_font, self.title_font = None, None
         try:
@@ -6096,50 +6116,51 @@ class Window:
             try:
                 from tkinter import font as tkfont
                 families = set(tkfont.families())
-                face = next((f for f in ("Palatino Linotype", "Book Antiqua", "Georgia", "Constantia", "Times New Roman") if f in families), None)
+                face = next((f for f in ("Segoe UI", "Tahoma", "Verdana", "Arial") if f in families), None)
                 if face:
-                    self.tab_font, self.title_font = (face, 10), (face, 15)
+                    self.tab_font, self.title_font = (face, 10), (face, 14)
                     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
                         tkfont.nametofont(name).configure(family=face, size=10)
             except Exception:
                 face = None
-            BG, PANEL, HI, TEXT, MUTED, RED, GOLD, FIELD, LINE = (
-                "#141414", "#2e2e2b", "#44443f", "#d8cfbd", "#8f8878", "#9a2b2b", "#d9b26a", "#0c0c0c", "#5b574d")
+            c = COLOURS
+            BG, CARD, PANEL, HI, TEXT, MUTED, RED, GOLD, FIELD, LINE = (
+                c["bg"], c["card"], c["panel"], c["hi"], c["text"], c["muted"], c["red"], c["gold"], c["field"], c["line"])
             root.configure(background=BG)
-            style.configure(".", background=BG, foreground=TEXT, fieldbackground=FIELD, bordercolor=LINE,
-                            lightcolor=LINE, darkcolor=LINE, troughcolor=FIELD, focuscolor=BG, insertcolor=TEXT)
-            style.configure("TFrame", background=BG)
-            style.configure("TLabel", background=BG, foreground=TEXT)
-            style.configure("TLabelframe", background=BG, bordercolor=LINE, lightcolor=LINE, darkcolor=LINE)
-            style.configure("TLabelframe.Label", background=BG, foreground=GOLD)
-            style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0))
-            style.configure("TNotebook.Tab", background=BG, foreground=MUTED, padding=(14, 6), borderwidth=3,
-                            bordercolor=BG, lightcolor=BG, darkcolor=BG)         # a border in the background colour = a small gap
-            style.map("TNotebook.Tab", background=[("selected", RED), ("active", PANEL)],
-                      foreground=[("selected", "#ffffff"), ("active", TEXT)],
-                      expand=[("selected", (0, 0, 0, 0))],
-                      padding=[("selected", (14, 6, 14, 6))],
-                      bordercolor=[("selected", BG), ("active", BG)], lightcolor=[("selected", BG), ("active", BG)],
-                      darkcolor=[("selected", BG), ("active", BG)])          # clam gives the chosen tab its own, smaller padding
-            style.configure("Banner.TButton", background="#4a1313", foreground="#f0e6d2", bordercolor="#2b0a0a", padding=(8, 3))
-            style.map("Banner.TButton", background=[("pressed", "#2b0a0a"), ("active", "#b33030")], foreground=[("active", "#ffffff")])
-            style.configure("TButton", background=PANEL, foreground=TEXT, bordercolor=LINE, padding=(8, 3))
-            style.map("TButton", background=[("pressed", "#6e1a1a"), ("active", RED)], foreground=[("active", "#ffffff")])
-            style.configure("TCheckbutton", background=BG, foreground=TEXT, indicatorbackground=FIELD, indicatorforeground=GOLD)
-            style.map("TCheckbutton", background=[("active", PANEL)], indicatorbackground=[("selected", RED), ("active", PANEL)],
-                      foreground=[("disabled", "#5c574c"), ("active", "#ffffff")])
+            style.configure(".", background=CARD, foreground=TEXT, fieldbackground=FIELD, bordercolor=LINE,
+                            lightcolor=CARD, darkcolor=CARD, troughcolor=FIELD, focuscolor=CARD, insertcolor=TEXT)
+            style.configure("TFrame", background=CARD)
+            style.configure("TLabel", background=CARD, foreground=TEXT)
+            style.configure("Outer.TFrame", background=BG)
+            style.configure("Outer.TLabel", background=BG, foreground=TEXT)
+            style.configure("TLabelframe", background=CARD, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD)
+            style.configure("TLabelframe.Label", background=CARD, foreground=GOLD)
+            style.configure("TNotebook", background=BG, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD,
+                            borderwidth=1, tabmargins=(0, 0, 0, 0))
+            style.configure("TButton", background=PANEL, foreground=TEXT, bordercolor=LINE, lightcolor=PANEL,
+                            darkcolor=PANEL, padding=(8, 3))
+            style.map("TButton", background=[("pressed", "#6e1a1a"), ("active", RED)],
+                      lightcolor=[("pressed", "#6e1a1a"), ("active", RED)], darkcolor=[("pressed", "#6e1a1a"), ("active", RED)],
+                      foreground=[("active", "#ffffff")])
+            for name, back in (("TCheckbutton", CARD), ("Outer.TCheckbutton", BG)):
+                style.configure(name, background=back, foreground=TEXT, indicatorbackground=FIELD, indicatorforeground=GOLD,
+                                upperbordercolor=LINE, lowerbordercolor=LINE)
+                style.map(name, background=[("active", PANEL)], indicatorbackground=[("selected", RED), ("active", PANEL)],
+                          foreground=[("disabled", "#5c574c"), ("active", "#ffffff")])
             for name in ("TEntry", "TSpinbox", "TCombobox"):
                 style.configure(name, fieldbackground=FIELD, foreground=TEXT, background=PANEL, arrowcolor=GOLD,
-                                bordercolor=LINE, insertcolor=TEXT)
+                                bordercolor=LINE, lightcolor=FIELD, darkcolor=FIELD, insertcolor=TEXT)
                 style.map(name, fieldbackground=[("readonly", FIELD)], foreground=[("readonly", TEXT)],
-                          selectbackground=[("readonly", FIELD)], selectforeground=[("readonly", TEXT)])
-            style.configure("Vertical.TScrollbar", background=PANEL, troughcolor=FIELD, arrowcolor=GOLD, bordercolor=LINE)
-            style.map("Vertical.TScrollbar", background=[("active", HI)])
+                          selectbackground=[("readonly", FIELD)], selectforeground=[("readonly", TEXT)],
+                          lightcolor=[("focus", FIELD)], darkcolor=[("focus", FIELD)], bordercolor=[("focus", GOLD)])
+            style.configure("Vertical.TScrollbar", background=PANEL, troughcolor=FIELD, arrowcolor=GOLD, bordercolor=LINE,
+                            lightcolor=PANEL, darkcolor=PANEL)
+            style.map("Vertical.TScrollbar", background=[("active", HI)], lightcolor=[("active", HI)], darkcolor=[("active", HI)])
             for pattern, value in (("*Listbox.background", FIELD), ("*Listbox.foreground", TEXT), ("*Listbox.selectBackground", RED),
                                    ("*Listbox.selectForeground", "#ffffff"), ("*Listbox.highlightThickness", 0),
-                                   ("*Listbox.relief", "flat"), ("*Toplevel.background", BG), ("*TCombobox*Listbox.background", FIELD),
+                                   ("*Listbox.relief", "flat"), ("*Toplevel.background", CARD), ("*TCombobox*Listbox.background", FIELD),
                                    ("*TCombobox*Listbox.foreground", TEXT), ("*TCombobox*Listbox.selectBackground", RED),
-                                   ("*TCombobox*Listbox.selectForeground", "#ffffff"), ("*Canvas.background", BG)):
+                                   ("*TCombobox*Listbox.selectForeground", "#ffffff"), ("*Canvas.background", CARD)):
                 root.option_add(pattern, value)
             if face:
                 root.option_add("*Listbox.font", (face, 10))
@@ -6704,11 +6725,12 @@ class Window:
     def build_updater(self, parent, row):
         """The version, and a button that looks for a newer one on GitHub (only when pressed; nothing runs by itself)."""
         tk, ttk = self.tk, self.ttk
-        bar = ttk.Frame(parent)
+        bar = ttk.Frame(parent, style="Outer.TFrame")
         bar.grid(row=row, column=0, sticky="ew", pady=(8, 0))
-        ttk.Label(bar, text="Version %s" % VERSION, foreground="#8f8878").pack(side="left")
+        ttk.Label(bar, text="Version %s" % VERSION, foreground="#8f8878", style="Outer.TLabel").pack(side="left")
         self.update_text = tk.StringVar(value="")
-        ttk.Label(bar, textvariable=self.update_text, foreground="#8f8878", wraplength=250).pack(side="left", padx=10)
+        ttk.Label(bar, textvariable=self.update_text, foreground="#8f8878", wraplength=250,
+                  style="Outer.TLabel").pack(side="left", padx=10)
         self.update_button = ttk.Button(bar, text="Check for updates", command=self.update_clicked)
         self.update_button.pack(side="right")
         self.update_found, self.update_busy = None, False
