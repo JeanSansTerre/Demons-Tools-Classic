@@ -5463,6 +5463,178 @@ class Engine:
                 time.sleep(0.008 if self.speed.wanted != 1 else 0.03)
 
 
+# ---------------------------------------------------------------- updates
+
+VERSION = "1.0.0"
+UPDATE_REPO = "JeanSansTerre/Demons-Tools-Classic"
+UPDATE_API = "https://api.github.com/repos/%s/releases/latest" % UPDATE_REPO
+EXE_NAME = "Demons_Tools_Classic.exe"
+KEEP_MINE = ("README.md", "LICENSE")             # the files of a new version that replace yours; pictures and icon stay yours
+
+
+class UpdateError(Exception):
+    pass
+
+
+def version_tuple(text):
+    """'v1.2.3' (or '1.2.3-beta') -> (1, 2, 3); something with no numbers -> ()."""
+    return tuple(int(n) for n in re.findall(r"\d+", str(text).split("-")[0]))
+
+
+def is_newer(latest, current):
+    a, b = version_tuple(latest), version_tuple(current)
+    if not a:
+        return False
+    size = max(len(a), len(b), 3)
+    return a + (0,) * (size - len(a)) > b + (0,) * (size - len(b))
+
+
+def parse_release(data):
+    """What we need from GitHub's answer about the latest release."""
+    asset = next((a for a in data.get("assets") or [] if str(a.get("name", "")).lower().endswith(".zip")), None) or {}
+    return {"version": str(data.get("tag_name") or "").lstrip("vV"),
+            "notes": (data.get("body") or "").strip(),
+            "page": data.get("html_url") or "https://github.com/%s/releases" % UPDATE_REPO,
+            "zip_url": asset.get("browser_download_url"), "zip_size": asset.get("size"),
+            "digest": asset.get("digest")}
+
+
+def update_error_text(error):
+    """Plain words for what went wrong."""
+    import urllib.error
+    if isinstance(error, urllib.error.HTTPError):
+        if error.code == 404:
+            return "No release has been published yet."
+        if error.code in (403, 429):
+            return "GitHub is limiting requests right now, try again later."
+        return "GitHub answered with error %s." % error.code
+    if isinstance(error, (urllib.error.URLError, OSError)) and not isinstance(error, UpdateError):
+        return "Could not reach GitHub (%s)." % (getattr(error, "reason", None) or error)
+    return str(error) or error.__class__.__name__
+
+
+def fetch_latest_release():
+    import urllib.request
+    request = urllib.request.Request(UPDATE_API, headers={
+        "Accept": "application/vnd.github+json", "User-Agent": "Demons-Tools-Classic/" + VERSION})
+    with urllib.request.urlopen(request, timeout=15) as reply:
+        return parse_release(json.loads(reply.read().decode("utf-8")))
+
+
+def download_file(url, path, size=None, digest=None):
+    """Download one file from this project's GitHub page; check its size and checksum when GitHub gives them."""
+    import hashlib
+    import urllib.request
+    if not str(url).startswith("https://github.com/%s/" % UPDATE_REPO):
+        raise UpdateError("The download is not from this project's GitHub page.")
+    request = urllib.request.Request(url, headers={"User-Agent": "Demons-Tools-Classic/" + VERSION})
+    hasher, got = hashlib.sha256(), 0
+    with urllib.request.urlopen(request, timeout=60) as reply, open(path, "wb") as out:
+        while True:
+            chunk = reply.read(65536)
+            if not chunk:
+                break
+            out.write(chunk)
+            hasher.update(chunk)
+            got += len(chunk)
+    if size and got != size:
+        raise UpdateError("The download is incomplete (%d of %d bytes)." % (got, size))
+    if digest and str(digest).startswith("sha256:") and hasher.hexdigest() != str(digest)[7:].lower():
+        raise UpdateError("The download does not match its checksum.")
+
+
+def stage_update(zip_path, app_dir):
+    """Unpack the new version: the new exe goes next to the running one as <name>.new (swapped in once this program
+    has closed), the documents replace the old ones, and pictures or the icon are only added when missing, so your own stay.
+    Returns the path of the staged exe."""
+    import shutil
+    import zipfile
+    with zipfile.ZipFile(zip_path) as archive:
+        members = [n for n in archive.namelist() if not n.endswith("/")]
+        tops = {n.split("/")[0] for n in members}
+        strip = len(tops) == 1 and all("/" in n for n in members)         # everything sits in one folder: drop it
+        wanted = {}
+        for name in members:
+            relative = name.split("/", 1)[1] if strip else name
+            parts = relative.replace("\\", "/").split("/")
+            if ".." in parts or relative.startswith(("/", "\\")) or ":" in relative:
+                raise UpdateError("The download has an unsafe file name in it.")
+            wanted[relative.replace("\\", "/")] = name
+        if EXE_NAME not in wanted:
+            raise UpdateError("The download has no %s in it." % EXE_NAME)
+        staged = os.path.join(app_dir, EXE_NAME + ".new")
+        for relative, name in wanted.items():
+            target = os.path.join(app_dir, *relative.split("/"))
+            if relative == EXE_NAME:
+                target = staged
+            elif os.path.exists(target) and relative not in KEEP_MINE:
+                continue                                                   # your pictures and icon stay
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with archive.open(name) as source, open(target, "wb") as out:
+                shutil.copyfileobj(source, out)
+    return staged
+
+
+SWAP_SCRIPT = """@echo off
+rem Demon's Tools Classic update: wait for the old program to end, put the new exe in its place, start it.
+set /a tries=0
+:wait
+tasklist /FI "PID eq %UPD_PID%" 2>nul | find "%UPD_PID%" >nul
+if errorlevel 1 goto swap
+set /a tries+=1
+if %tries% gtr 60 goto fail
+ping -n 2 127.0.0.1 >nul
+goto wait
+:swap
+set /a tries=0
+:again
+move /Y "%UPD_NEW%" "%UPD_EXE%" >nul 2>&1
+if not errorlevel 1 goto done
+set /a tries+=1
+if %tries% gtr 40 goto fail
+ping -n 2 127.0.0.1 >nul
+goto again
+:done
+start "" "%UPD_EXE%"
+(goto) 2>nul & del "%~f0"
+:fail
+exit /b 1
+"""
+
+
+def launch_swap(exe_path, staged_path):
+    """Start the helper that swaps the exe once this program has exited. The paths travel in the environment, so
+    names with accents are no problem."""
+    folder = tempfile.mkdtemp(prefix="demons_tools_update_")
+    script = os.path.join(folder, "update.bat")
+    with open(script, "w", newline="\r\n") as f:
+        f.write(SWAP_SCRIPT)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI") and k != "_MEIPASS2"}
+    env.update(UPD_PID=str(os.getpid()), UPD_EXE=exe_path, UPD_NEW=staged_path, PYINSTALLER_RESET_ENVIRONMENT="1")
+    flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(subprocess, "DETACHED_PROCESS", 0x8)
+             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200))
+    subprocess.Popen(["cmd", "/c", script], env=env, creationflags=flags, close_fds=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def install_update(release):
+    """Download the new version and set up the swap. Only for the built exe: returns once the helper is waiting."""
+    if not release.get("zip_url"):
+        raise UpdateError("The release has no zip file to download.")
+    work = tempfile.mkdtemp(prefix="demons_tools_download_")
+    try:
+        zip_path = os.path.join(work, "update.zip")
+        download_file(release["zip_url"], zip_path, release.get("zip_size"), release.get("digest"))
+        staged = stage_update(zip_path, APP_DIR)
+    except PermissionError:
+        raise UpdateError("This folder is not writable. Move the program to a folder you can write to, or run it as administrator.")
+    finally:
+        import shutil
+        shutil.rmtree(work, ignore_errors=True)
+    launch_swap(sys.executable, staged)
+    log("update to %s staged, restarting" % release["version"])
+
+
 # ---------------------------------------------------------------- window
 
 BANNER_RED = "#6e1c1c"                    # the top band of the window
@@ -5593,6 +5765,7 @@ class Window:
         ttk.Label(outer, textvariable=self.message, wraplength=420, justify="left",
                   foreground="#8a8a8a").grid(
             row=4, column=0, sticky="w", pady=(6, 0))
+        self.build_updater(outer, 5)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.pos_seen = {}
         self.place_window(root, "main_position")
@@ -6547,6 +6720,76 @@ class Window:
         while not engine.messages.empty():
             self.message.set(engine.messages.get())
         self.root.after(100, self.refresh)
+
+    # ------------------------------------------------------------ updates
+
+    def build_updater(self, parent, row):
+        """The version, and a button that looks for a newer one on GitHub (only when pressed; nothing runs by itself)."""
+        tk, ttk = self.tk, self.ttk
+        bar = ttk.Frame(parent)
+        bar.grid(row=row, column=0, sticky="ew", pady=(8, 0))
+        ttk.Label(bar, text="Version %s" % VERSION, foreground="#8f8878").pack(side="left")
+        self.update_text = tk.StringVar(value="")
+        ttk.Label(bar, textvariable=self.update_text, foreground="#8f8878", wraplength=250).pack(side="left", padx=10)
+        self.update_button = ttk.Button(bar, text="Check for updates", command=self.update_clicked)
+        self.update_button.pack(side="right")
+        self.update_found, self.update_busy = None, False
+        self.update_events = queue.Queue()
+
+    def update_clicked(self):
+        if self.update_busy:
+            return
+        if self.update_found is None:
+            self.update_job("check", "Looking for a new version...")
+        elif getattr(sys, "frozen", False):
+            self.update_job("install", "Downloading version %s..." % self.update_found["version"])
+        else:                                            # run from the .pyw: no exe to swap, so open the page instead
+            import webbrowser
+            webbrowser.open(self.update_found["page"])
+            self.update_text.set("Opened the download page.")
+
+    def update_job(self, kind, text):
+        self.update_busy = True
+        self.update_button.configure(state="disabled")
+        self.update_text.set(text)
+        release = self.update_found
+
+        def work():
+            try:
+                if kind == "check":
+                    self.update_events.put(("found", fetch_latest_release()))
+                else:
+                    install_update(release)
+                    self.update_events.put(("restart", None))
+            except Exception as e:                       # shown in the window; the details go to the log
+                log("update %s failed: %r" % (kind, e))
+                self.update_events.put(("error", update_error_text(e)))
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(150, self.update_poll)
+
+    def update_poll(self):
+        if self.update_events.empty():
+            self.root.after(150, self.update_poll)
+            return
+        kind, value = self.update_events.get()
+        self.update_busy = False
+        self.update_button.configure(state="normal")
+        if kind == "found":
+            if is_newer(value["version"], VERSION):
+                self.update_found = value
+                self.update_text.set("Version %s is available." % value["version"])
+                self.update_button.configure(text="Update to %s" % value["version"] if getattr(sys, "frozen", False)
+                                             else "Open download page")
+                notes = value["notes"].splitlines()
+                if notes:
+                    self.message.set("New in %s: %s" % (value["version"], " ".join(l.strip() for l in notes if l.strip())[:300]))
+            else:
+                self.update_text.set("You have the latest version.")
+        elif kind == "restart":
+            self.update_text.set("Restarting...")
+            self.root.after(300, self.close)
+        else:
+            self.update_text.set(value)
 
     def close(self):
         if self.closing:
