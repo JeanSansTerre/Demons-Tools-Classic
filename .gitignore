@@ -6,3 +6,5 @@ demons_tools_spots.json
 build/
 dist/
 *.spec
+*.old
+*.new
