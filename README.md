@@ -8,6 +8,7 @@ stock Soulbrandt (tested with 0.2.1).
 
 > **Offline only.** The app refuses to change anything while the game is online. Back up your save before using
 > anything that edits your character or inventory. Use it at your own risk.
+<img width="539" height="805" alt="Capture d&#39;écran 2026-12-13 192140" src="https://github.com/user-attachments/assets/f399750c-8c5a-4f3f-b8bd-61cbe4ab5558" />
 
 ## Use
 
