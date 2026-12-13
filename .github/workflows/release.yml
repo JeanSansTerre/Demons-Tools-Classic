@@ -1,6 +1,6 @@
-# Builds the exe and attaches the zip whenever you publish a release on GitHub.
-# Publishing a release called v1.1 puts "1.1" in the program, builds Demons_Tools_Classic.exe on a Windows machine,
-# zips it with the icon, pictures, README and LICENSE, and adds the zip to that release.
+# Builds the exe and attaches it whenever you publish a release on GitHub.
+# Publishing a release called v1.1.0 puts "1.1.0" in the program, builds Demons_Tools_Classic.exe on a Windows machine
+# (icon and pictures packed inside it) and adds the exe to that release as its only file.
 name: Release
 
 on:
@@ -39,20 +39,10 @@ jobs:
       - name: Build the exe
         run: |
           python -m pip install --upgrade pyinstaller
-          python -m PyInstaller --noconfirm --onefile --windowed --name Demons_Tools_Classic --icon Demons_Tools_Classic.ico Demons_Tools_Classic.pyw
+          python -m PyInstaller --noconfirm --onefile --windowed --name Demons_Tools_Classic --icon Demons_Tools_Classic.ico --add-data "Demons_Tools_Classic.ico;." --add-data "images;images" Demons_Tools_Classic.pyw
 
-      - name: Make the zip
-        shell: pwsh
-        run: |
-          $folder = "Demons-Tools-Classic-$env:TAG"
-          New-Item -ItemType Directory $folder | Out-Null
-          Copy-Item dist/Demons_Tools_Classic.exe, Demons_Tools_Classic.ico, README.md, LICENSE $folder
-          Copy-Item images $folder -Recurse
-          Compress-Archive -Path $folder -DestinationPath "$folder.zip"
-          "ZIP=$folder.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - name: Attach the zip to the release
+      - name: Attach the exe to the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$env:TAG" "$env:ZIP" --clobber
+        run: gh release upload "$env:TAG" dist/Demons_Tools_Classic.exe --clobber

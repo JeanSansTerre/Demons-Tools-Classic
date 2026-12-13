@@ -11,8 +11,8 @@ stock Soulbrandt (tested with 0.2.1).
 
 ## Use
 
-1. Download the zip from the Releases page and unzip it anywhere.
-2. Double-click `Demons_Tools_Classic.exe`.
+1. Download `Demons_Tools_Classic.exe` from the Releases page and put it in a folder of its own (not Program Files).
+2. Double-click it.
 3. Press **Start game** (it finds Soulbrandt.exe, or asks where it is), or start Soulbrandt yourself.
    The window attaches by itself and says so at the top.
 4. Tick what you want. Things that need a loaded character take effect once you are in game.
@@ -23,8 +23,8 @@ reads and writes another program's memory; that is how it works.
 
 **Updates:** the window shows its version at the bottom. **Check for updates** asks GitHub for the latest release, only
 when you press it, and nothing else in the program goes online. If there is a newer version the button becomes
-**Update to x.y.z**: it downloads the release, closes the window, swaps in the new exe and starts it again. Your
-settings, saved spots and own pictures are kept. (Run from the `.pyw` instead of the exe, the button opens the
+**Update to x.y.z**: it downloads the new exe, closes the window, swaps it in and starts it again. Your
+settings, hotkeys and saved spots are kept. (Run from the `.pyw` instead of the exe, the button opens the
 download page.)
 
 Settings, hotkeys, your saved spots and a log are written next to the exe
@@ -57,14 +57,15 @@ White at the start. The start options begin unticked every time the app starts.
 ## Pictures and icon
 
 The `images` folder holds three small pictures (`ball_red.png`, `ball_blue.png`, `ball_empty.png`) used for the slot
-circles in the Spell Memorization window, and `Demons_Tools_Classic.ico` next to the program is the window icon. They are
+circles in the Spell Memorization window, and `Demons_Tools_Classic.ico` is the window icon. The exe has them packed
+inside. They are
 fan-made, AI-assisted pictures; the slot circles echo the Demon's Souls magic menu and the icon loosely resembles the
 Nexial Binding. They are **not** under the MIT license and are not original game assets. Demon's Souls and its artwork
 belong to their respective owners, and this project is not affiliated with or endorsed by them. If a rights holder asks
 for any of these to be removed, they will be removed.
 
-The program works without them: delete the `images` folder and the icon, or replace the files with your own (transparent
-PNGs of any square size, any .ico), and it draws plain circles and uses the default icon instead.
+To use your own, put files with the same names next to the exe (the pictures can also go in an `images` folder there):
+transparent PNGs of any square size, and any .ico. Run from source without them, the program draws plain circles.
 
 ## Limits
 
@@ -88,12 +89,12 @@ no other packages: double-click `Demons_Tools_Classic.pyw`.
 
 **Publishing a version:** upload the changed files, then on GitHub choose **Releases, Draft a new release**, type a tag
 such as `v1.1.0` and publish. The workflow in `.github/workflows/release.yml` puts that version into the program, builds
-the exe on a Windows machine, zips it with the icon, pictures, README and LICENSE, and attaches the zip to the release.
-The in-app update button downloads that zip, so keep one `.zip` per release.
+the exe on a Windows machine with the icon and pictures packed inside, and attaches it to the release as its only file.
+The in-app update button downloads that exe.
 
 To build the exe yourself, double-click `build_exe.bat` on Windows. It installs PyInstaller and writes
-`dist\Demons_Tools_Classic.exe`. Keep the exe next to `Demons_Tools_Classic.ico` and the `images` folder: the program
-looks for them, and saves its settings, in the folder the exe is in.
+`dist\Demons_Tools_Classic.exe`, with the icon and pictures inside. The program saves its settings in the folder the
+exe is in.
 
 ## License
 

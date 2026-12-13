@@ -76,7 +76,10 @@ SIGNATURE = "Player No Dead".encode("utf-16-be")
 # the folder the program lives in: next to the .exe when it is a built program, else next to this file
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 
-ICON_PATH = os.path.join(APP_DIR, "Demons_Tools_Classic.ico")
+# the pictures packed inside the exe (when built); files next to the exe win, so you can use your own
+BUNDLE_DIR = getattr(sys, "_MEIPASS", APP_DIR)
+ICON_PATH = next((p for p in (os.path.join(APP_DIR, "Demons_Tools_Classic.ico"), os.path.join(BUNDLE_DIR, "Demons_Tools_Classic.ico"))
+                  if os.path.isfile(p)), os.path.join(APP_DIR, "Demons_Tools_Classic.ico"))
 KEYS_PATH = os.path.join(APP_DIR, "demons_tools_keys.json")
 LOG_PATH = os.path.join(APP_DIR, "soulbrandt_cheats.log")
 SETTINGS_PATH = os.path.join(APP_DIR, "soulbrandt_cheats_settings.json")
@@ -5469,7 +5472,6 @@ VERSION = "1.0.0"
 UPDATE_REPO = "JeanSansTerre/Demons-Tools-Classic"
 UPDATE_API = "https://api.github.com/repos/%s/releases/latest" % UPDATE_REPO
 EXE_NAME = "Demons_Tools_Classic.exe"
-KEEP_MINE = ("README.md", "LICENSE")             # the files of a new version that replace yours; pictures and icon stay yours
 
 
 class UpdateError(Exception):
@@ -5490,12 +5492,14 @@ def is_newer(latest, current):
 
 
 def parse_release(data):
-    """What we need from GitHub's answer about the latest release."""
-    asset = next((a for a in data.get("assets") or [] if str(a.get("name", "")).lower().endswith(".zip")), None) or {}
+    """What we need from GitHub's answer about the latest release: the exe is the only file of a release."""
+    assets = data.get("assets") or []
+    asset = (next((a for a in assets if str(a.get("name", "")).lower() == EXE_NAME.lower()), None)
+             or next((a for a in assets if str(a.get("name", "")).lower().endswith(".exe")), None) or {})
     return {"version": str(data.get("tag_name") or "").lstrip("vV"),
             "notes": (data.get("body") or "").strip(),
             "page": data.get("html_url") or "https://github.com/%s/releases" % UPDATE_REPO,
-            "zip_url": asset.get("browser_download_url"), "zip_size": asset.get("size"),
+            "exe_url": asset.get("browser_download_url"), "exe_size": asset.get("size"),
             "digest": asset.get("digest")}
 
 
@@ -5525,7 +5529,7 @@ def download_file(url, path, size=None, digest=None):
     """Download one file from this project's GitHub page; check its size and checksum when GitHub gives them."""
     import hashlib
     import urllib.request
-    if not str(url).startswith("https://github.com/%s/" % UPDATE_REPO):
+    if not str(url).lower().startswith(("https://github.com/%s/" % UPDATE_REPO).lower()):
         raise UpdateError("The download is not from this project's GitHub page.")
     request = urllib.request.Request(url, headers={"User-Agent": "Demons-Tools-Classic/" + VERSION})
     hasher, got = hashlib.sha256(), 0
@@ -5541,38 +5545,6 @@ def download_file(url, path, size=None, digest=None):
         raise UpdateError("The download is incomplete (%d of %d bytes)." % (got, size))
     if digest and str(digest).startswith("sha256:") and hasher.hexdigest() != str(digest)[7:].lower():
         raise UpdateError("The download does not match its checksum.")
-
-
-def stage_update(zip_path, app_dir):
-    """Unpack the new version: the new exe goes next to the running one as <name>.new (swapped in once this program
-    has closed), the documents replace the old ones, and pictures or the icon are only added when missing, so your own stay.
-    Returns the path of the staged exe."""
-    import shutil
-    import zipfile
-    with zipfile.ZipFile(zip_path) as archive:
-        members = [n for n in archive.namelist() if not n.endswith("/")]
-        tops = {n.split("/")[0] for n in members}
-        strip = len(tops) == 1 and all("/" in n for n in members)         # everything sits in one folder: drop it
-        wanted = {}
-        for name in members:
-            relative = name.split("/", 1)[1] if strip else name
-            parts = relative.replace("\\", "/").split("/")
-            if ".." in parts or relative.startswith(("/", "\\")) or ":" in relative:
-                raise UpdateError("The download has an unsafe file name in it.")
-            wanted[relative.replace("\\", "/")] = name
-        if EXE_NAME not in wanted:
-            raise UpdateError("The download has no %s in it." % EXE_NAME)
-        staged = os.path.join(app_dir, EXE_NAME + ".new")
-        for relative, name in wanted.items():
-            target = os.path.join(app_dir, *relative.split("/"))
-            if relative == EXE_NAME:
-                target = staged
-            elif os.path.exists(target) and relative not in KEEP_MINE:
-                continue                                                   # your pictures and icon stay
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with archive.open(name) as source, open(target, "wb") as out:
-                shutil.copyfileobj(source, out)
-    return staged
 
 
 SWAP_SCRIPT = """@echo off
@@ -5618,19 +5590,24 @@ def launch_swap(exe_path, staged_path):
 
 
 def install_update(release):
-    """Download the new version and set up the swap. Only for the built exe: returns once the helper is waiting."""
-    if not release.get("zip_url"):
-        raise UpdateError("The release has no zip file to download.")
-    work = tempfile.mkdtemp(prefix="demons_tools_download_")
+    """Download the new exe next to the running one (as <name>.new) and set up the swap. Only for the built exe:
+    returns once the helper is waiting."""
+    if not release.get("exe_url"):
+        raise UpdateError("The release has no %s to download." % EXE_NAME)
+    staged = os.path.join(APP_DIR, EXE_NAME + ".new")
     try:
-        zip_path = os.path.join(work, "update.zip")
-        download_file(release["zip_url"], zip_path, release.get("zip_size"), release.get("digest"))
-        staged = stage_update(zip_path, APP_DIR)
+        download_file(release["exe_url"], staged, release.get("exe_size"), release.get("digest"))
+        with open(staged, "rb") as f:
+            if f.read(2) != b"MZ":
+                raise UpdateError("The download is not a Windows program.")
     except PermissionError:
         raise UpdateError("This folder is not writable. Move the program to a folder you can write to, or run it as administrator.")
-    finally:
-        import shutil
-        shutil.rmtree(work, ignore_errors=True)
+    except Exception:
+        try:
+            os.remove(staged)
+        except OSError:
+            pass
+        raise
     launch_swap(sys.executable, staged)
     log("update to %s staged, restarting" % release["version"])
 
@@ -6531,7 +6508,8 @@ class Window:
         try:
             images = {}
             for key, name in BALL_FILES.items():
-                path = next(q for q in (os.path.join(here, name), os.path.join(here, "images", name)) if os.path.isfile(q))
+                path = next(q for q in (os.path.join(here, name), os.path.join(here, "images", name),
+                                        os.path.join(BUNDLE_DIR, "images", name)) if os.path.isfile(q))
                 images[key] = self.tk.PhotoImage(file=path)
             self.ball_images = images
         except Exception:
