@@ -5471,6 +5471,8 @@ class Engine:
 VERSION = "1.0.0"
 UPDATE_REPO = "JeanSansTerre/Demons-Tools-Classic"
 UPDATE_API = "https://api.github.com/repos/%s/releases/latest" % UPDATE_REPO
+TEST_TAG = "latest-test"                  # the pre-release that every push to main replaces
+TEST_API = "https://api.github.com/repos/%s/releases/tags/%s" % (UPDATE_REPO, TEST_TAG)
 EXE_NAME = "Demons_Tools_Classic.exe"
 
 
@@ -5479,7 +5481,8 @@ class UpdateError(Exception):
 
 
 def version_tuple(text):
-    """'v1.2.3' (or '1.2.3-beta') -> (1, 2, 3); something with no numbers -> ()."""
+    """'v1.2.3' (or '1.2.3-beta') -> (1, 2, 3); something with no numbers -> (). A test build, '1.2.3 test 10',
+    gives (1, 2, 3, 10): after 1.2.3 and before 1.2.4."""
     return tuple(int(n) for n in re.findall(r"\d+", str(text).split("-")[0]))
 
 
@@ -5492,11 +5495,17 @@ def is_newer(latest, current):
 
 
 def parse_release(data):
-    """What we need from GitHub's answer about the latest release: the exe is the only file of a release."""
+    """What we need from GitHub's answer about a release: the exe is the only file of a release. The version is the
+    tag or, for the test build, the one in brackets in its title."""
+    tag = str(data.get("tag_name") or "")
+    test = tag == TEST_TAG
+    if test:
+        found = re.search(r"\((\d[^)]*)\)", str(data.get("name") or ""))
+        tag = found.group(1) if found else ""
     assets = data.get("assets") or []
     asset = (next((a for a in assets if str(a.get("name", "")).lower() == EXE_NAME.lower()), None)
              or next((a for a in assets if str(a.get("name", "")).lower().endswith(".exe")), None) or {})
-    return {"version": str(data.get("tag_name") or "").lstrip("vV"),
+    return {"version": tag.lstrip("vV"), "test": test,
             "notes": (data.get("body") or "").strip(),
             "page": data.get("html_url") or "https://github.com/%s/releases" % UPDATE_REPO,
             "exe_url": asset.get("browser_download_url"), "exe_size": asset.get("size"),
@@ -5517,12 +5526,28 @@ def update_error_text(error):
     return str(error) or error.__class__.__name__
 
 
-def fetch_latest_release():
+def fetch_release(url=UPDATE_API):
     import urllib.request
-    request = urllib.request.Request(UPDATE_API, headers={
+    request = urllib.request.Request(url, headers={
         "Accept": "application/vnd.github+json", "User-Agent": "Demons-Tools-Classic/" + VERSION})
     with urllib.request.urlopen(request, timeout=15) as reply:
         return parse_release(json.loads(reply.read().decode("utf-8")))
+
+
+def fetch_newest(test_builds=False):
+    """The latest release or, with test builds wanted, the latest test build when that is newer."""
+    import urllib.error
+    release = fetch_release()
+    if test_builds:
+        try:
+            test = fetch_release(TEST_API)
+        except urllib.error.HTTPError as e:
+            if e.code != 404:                   # none yet, or just being replaced
+                raise
+        else:
+            if is_newer(test["version"], release["version"]):
+                return test
+    return release
 
 
 def download_file(url, path, size=None, digest=None):
@@ -5593,6 +5618,14 @@ def remove_old_copies(exe_path):
 def install_update(release):
     """Download the new exe next to the running one (as <name>.new), swap it in and start it. Only for the built
     exe: the window closes afterwards."""
+    if release.get("test"):                     # it may have been replaced since the check, and its file with it
+        import urllib.error
+        try:
+            release = fetch_release(TEST_API)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise UpdateError("The test build is being replaced, try again in a minute.")
+            raise
     if not release.get("exe_url"):
         raise UpdateError("The release has no %s to download." % EXE_NAME)
     staged = os.path.join(APP_DIR, EXE_NAME + ".new")
@@ -5740,6 +5773,10 @@ class Window:
         self.on_top = tk.BooleanVar(value=False)
         ttk.Checkbutton(bottom, text="Keep on top", variable=self.on_top, style="Outer.TCheckbutton",
                         command=lambda: root.attributes("-topmost", self.on_top.get())).pack(side="left", padx=10)
+        self.test_builds = tk.BooleanVar(value=bool(self.settings.get("test_builds")))
+        self.test_check = ttk.Checkbutton(bottom, text="Get test builds", variable=self.test_builds,
+                                          style="Outer.TCheckbutton", command=self.test_builds_picked)
+        self.test_check.pack(side="left")
         ttk.Button(bottom, text="Switch everything off",
                    command=lambda: self.send("all_off", None)).pack(side="right")
         self.message = tk.StringVar(value="")
@@ -6737,6 +6774,14 @@ class Window:
         self.update_found, self.update_busy = None, False
         self.update_events = queue.Queue()
 
+    def test_builds_picked(self):
+        """Also offer the test build made after every change. What was found before the tick changed no longer counts."""
+        self.settings["test_builds"] = self.test_builds.get()
+        save_settings(self.settings)
+        self.update_found = None
+        self.update_button.configure(text="Check for updates")
+        self.update_text.set("")
+
     def update_clicked(self):
         if self.update_busy:
             return
@@ -6752,13 +6797,14 @@ class Window:
     def update_job(self, kind, text):
         self.update_busy = True
         self.update_button.configure(state="disabled")
+        self.test_check.configure(state="disabled")
         self.update_text.set(text)
-        release = self.update_found
+        release, test_builds = self.update_found, self.test_builds.get()
 
         def work():
             try:
                 if kind == "check":
-                    self.update_events.put(("found", fetch_latest_release()))
+                    self.update_events.put(("found", fetch_newest(test_builds)))
                 else:
                     install_update(release)
                     self.update_events.put(("restart", None))
@@ -6775,6 +6821,7 @@ class Window:
         kind, value = self.update_events.get()
         self.update_busy = False
         self.update_button.configure(state="normal")
+        self.test_check.configure(state="normal")
         if kind == "found":
             if is_newer(value["version"], VERSION):
                 self.update_found = value

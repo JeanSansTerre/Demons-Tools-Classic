@@ -28,6 +28,10 @@ when you press it, and nothing else in the program goes online. If there is a ne
 settings, hotkeys and saved spots are kept. (Run from the `.pyw` instead of the exe, the button opens the
 download page.)
 
+**Test builds:** tick **Get test builds** at the bottom of the window to also be offered the newest test build,
+made after every change and before it is released. It can also be
+[downloaded here](https://github.com/JeanSansTerre/Demons-Tools-Classic/releases/download/latest-test/Demons_Tools_Classic.exe).
+
 Settings, hotkeys, your saved spots and a log are written next to the exe
 (`soulbrandt_cheats_settings.json`, `demons_tools_keys.json`, `demons_tools_spots.json`, `soulbrandt_cheats.log`).
 
@@ -92,7 +96,11 @@ no other packages: double-click `Demons_Tools_Classic.pyw`.
 Run workflow**, tick **release** and run it. The workflow in `.github/workflows/release.yml` picks the next version number
 (or the one you type, such as `1.1.0`), puts it into the program, builds the exe on a Windows machine with the icon and
 pictures packed inside, and publishes the release with those notes and the exe as its only file. The in-app update button
-downloads that exe. Without **release** ticked, and on every push to `main`, it only checks that the exe builds.
+downloads that exe.
+
+**Test builds:** every push to `main` replaces the `latest-test` pre-release with a new test build, numbered like
+`1.0.1 test 12`. To try a branch before merging it, run the same workflow on that branch without **release** ticked.
+Pull requests only check that the exe builds.
 
 To build the exe yourself, double-click `build_exe.bat` on Windows. It installs PyInstaller and writes
 `dist\Demons_Tools_Classic.exe`, with the icon and pictures inside. The program saves its settings in the folder the
