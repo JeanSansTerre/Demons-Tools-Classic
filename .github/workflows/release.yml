@@ -67,6 +67,8 @@ jobs:
               version = os.environ["WANTED"].strip().lstrip("vV") or "%d.%d.%d" % (last[0], last[1], last[2] + 1)
               if not re.fullmatch(r"\d+\.\d+\.\d+", version):
                   sys.exit("The version must look like 1.1.0, not %r." % version)
+              if tuple(int(n) for n in version.split(".")) == (1, 0, 2):
+                  sys.exit("1.0.2 was already published and deleted, so it is never used again: leave the version empty for the next number.")
               if tuple(int(n) for n in version.split(".")) <= newest:
                   sys.exit("Version %s is not newer than %d.%d.%d, so the app would not offer it." % ((version,) + newest))
               tag = released[newest]
