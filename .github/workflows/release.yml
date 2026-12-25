@@ -1,6 +1,10 @@
 # Builds Demons_Tools_Classic.exe on a Windows machine, with the icon and pictures packed inside it.
 #
-# - Push to main or pull request: only checks that the exe builds. The exe is kept as a file of the run; nothing is published.
+# - Push to main, or Run workflow without "release" ticked (on any branch): replaces the "latest-test" pre-release with a
+#   new test build. The link never changes:
+#   https://github.com/JeanSansTerre/Demons-Tools-Classic/releases/download/latest-test/Demons_Tools_Classic.exe
+#   With "Get test builds" ticked, the app updates itself to it. Nobody else is offered it.
+# - Pull request: only checks that the exe builds. The exe is kept as a file of the run; nothing is published.
 # - Actions > Release > Run workflow, with "release" ticked: also picks the next version number and publishes the release,
 #   with RELEASE_NOTES.md as its text and the exe as its only file.
 # - Publishing a release by hand on GitHub still works: the exe is built with that release's version and added to it.
@@ -26,11 +30,17 @@ on:
 permissions:
   contents: write
 
+# One test build at a time, so an older one never replaces a newer one. Releases are never cancelled.
+concurrency:
+  group: ${{ github.event_name == 'release' && 'release' || inputs.release && 'release' || github.event_name == 'pull_request' && github.ref || 'test-build' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     runs-on: windows-latest
     env:
       PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
+      TEST_BUILD: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.release) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,7 +59,7 @@ jobs:
           import os, re, subprocess, sys
 
           def git(*args):
-              return subprocess.run(("git",) + args, capture_output=True, text=True, check=True).stdout
+              return subprocess.run(("git",) + args, capture_output=True, encoding="utf-8", check=True).stdout
 
           released = {(0, 0, 0): None}
           for tag in git("tag").split():
@@ -73,8 +83,15 @@ jobs:
               if tag and not git("diff", "--name-only", tag, "HEAD", "--", "RELEASE_NOTES.md").strip():
                   sys.exit("RELEASE_NOTES.md has not changed since %s: write what is new first." % tag)
           else:
-              # A test build counts as the last version, so the app still offers the next release.
-              version = "%d.%d.%d-test" % last
+              # The last release plus the run number, such as "1.0.1 test 12": the app places that after 1.0.1 and
+              # before the next release, so test builds are still offered the next release.
+              version = "%d.%d.%d test %s" % (newest + (os.environ["GITHUB_RUN_NUMBER"],))
+              since = [released[newest] + "..HEAD"] if released[newest] else []
+              changes = git("log", "--no-merges", "--format=- %s", *since).splitlines()
+              with open("test_notes.md", "w", encoding="utf-8") as notes:
+                  notes.write("For trying changes before they are released. Built from commit %s.\n\n"
+                              "Changes since %s, newest first:\n\n%s\n" % (
+                                  os.environ["GITHUB_SHA"][:7], released[newest] or "the start", "\n".join(changes[:15])))
 
           path = "Demons_Tools_Classic.pyw"
           text = open(path, encoding="utf-8").read()
@@ -94,12 +111,26 @@ jobs:
           python -m PyInstaller --noconfirm --onefile --windowed --name Demons_Tools_Classic --icon Demons_Tools_Classic.ico --add-data "Demons_Tools_Classic.ico;." --add-data "images;images" Demons_Tools_Classic.pyw
 
       - name: Keep the exe with this run
-        if: github.event_name != 'release'
+        if: env.TEST_BUILD != 'true' && github.event_name != 'release'
         uses: actions/upload-artifact@v4
         with:
           name: Demons_Tools_Classic
           path: dist/Demons_Tools_Classic.exe
           if-no-files-found: error
+
+      # The app reads a test build's version between the brackets of the title. The tag must have no digits, so that no
+      # version of the app takes it for a release number.
+      - name: Replace the test build
+        if: env.TEST_BUILD == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest-test --cleanup-tag --yes || true
+          gh release create latest-test dist/Demons_Tools_Classic.exe \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "Latest test build ($VERSION)" \
+            --notes-file test_notes.md
 
       # The in-app updater reads the version from the tag of the latest release and downloads this exe.
       - name: Publish the release
