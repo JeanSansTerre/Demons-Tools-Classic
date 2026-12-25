@@ -51,12 +51,13 @@ jobs:
           def git(*args):
               return subprocess.run(("git",) + args, capture_output=True, text=True, check=True).stdout
 
-          # 1.0.2 was published for a moment and then deleted, so its number is never used again.
-          released = {(1, 0, 2): None}
+          released = {(0, 0, 0): None}
           for tag in git("tag").split():
               if re.fullmatch(r"v?\d+\.\d+\.\d+", tag):
                   released[tuple(int(n) for n in tag.lstrip("v").split("."))] = tag
-          last = max(released)
+          newest = max(released)
+          # 1.0.2 was published for a moment and then deleted, so the next number is never lower than 1.0.3.
+          last = max(newest, (1, 0, 2))
 
           if os.environ["RELEASE_TAG"]:
               version = os.environ["RELEASE_TAG"].lstrip("vV")
@@ -66,10 +67,10 @@ jobs:
               version = os.environ["WANTED"].strip().lstrip("vV") or "%d.%d.%d" % (last[0], last[1], last[2] + 1)
               if not re.fullmatch(r"\d+\.\d+\.\d+", version):
                   sys.exit("The version must look like 1.1.0, not %r." % version)
-              if tuple(int(n) for n in version.split(".")) <= last:
-                  sys.exit("Version %s is not newer than %d.%d.%d, so the app would not offer it." % ((version,) + last))
-              tag = released[max(v for v in released if released[v])]
-              if not git("diff", "--name-only", tag, "HEAD", "--", "RELEASE_NOTES.md").strip():
+              if tuple(int(n) for n in version.split(".")) <= newest:
+                  sys.exit("Version %s is not newer than %d.%d.%d, so the app would not offer it." % ((version,) + newest))
+              tag = released[newest]
+              if tag and not git("diff", "--name-only", tag, "HEAD", "--", "RELEASE_NOTES.md").strip():
                   sys.exit("RELEASE_NOTES.md has not changed since %s: write what is new first." % tag)
           else:
               # A test build counts as the last version, so the app still offers the next release.
