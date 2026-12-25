@@ -88,10 +88,11 @@ transparent PNGs of any square size, and any .ico. Run from source without them,
 To run from source instead of the exe, you need 64-bit Python 3 with tkinter (the python.org installer has it) and
 no other packages: double-click `Demons_Tools_Classic.pyw`.
 
-**Publishing a version:** upload the changed files, then on GitHub choose **Releases, Draft a new release**, type a tag
-such as `v1.1.0` and publish. The workflow in `.github/workflows/release.yml` puts that version into the program, builds
-the exe on a Windows machine with the icon and pictures packed inside, and attaches it to the release as its only file.
-The in-app update button downloads that exe.
+**Publishing a version:** write what is new in `RELEASE_NOTES.md` on `main`, then on GitHub choose **Actions, Release,
+Run workflow**, tick **release** and run it. The workflow in `.github/workflows/release.yml` picks the next version number
+(or the one you type, such as `1.1.0`), puts it into the program, builds the exe on a Windows machine with the icon and
+pictures packed inside, and publishes the release with those notes and the exe as its only file. The in-app update button
+downloads that exe. Without **release** ticked, and on every push to `main`, it only checks that the exe builds.
 
 To build the exe yourself, double-click `build_exe.bat` on Windows. It installs PyInstaller and writes
 `dist\Demons_Tools_Classic.exe`, with the icon and pictures inside. The program saves its settings in the folder the
