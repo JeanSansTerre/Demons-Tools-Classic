@@ -43,8 +43,8 @@ and durability, repair or break what is in either hand, immunity to poison, plag
 set your own HP (and CRR / full HP buttons), body form, save and load position, edit stats and souls.
 
 **Enemies**: no damage and no death for everyone, AI off. For the locked-on enemy: kill, freeze, set HP (full, 75,
-50, 25 %), and live bars for HP, poise, bleed, poison and plague with status indicators (also in a small always-on-top
-Target window). With the game mod from the **Game** tab, also: repeat its last attack, or pick which attack it does (see
+50, 25 %), and live bars for HP, bleed, poison and plague with status indicators, and whether hits stagger it (also in a small
+always-on-top Target window). With the game mod from the **Game** tab, also: repeat its last attack, or pick which attack it does (see
 below).
 
 **Travel**: warp to archstones, fog gates and your own saved spots.
