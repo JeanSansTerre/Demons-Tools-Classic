@@ -4813,7 +4813,8 @@ def start_game(path, popen=subprocess.Popen, debug_menu=False):
 
 HITBOX_DLL = os.path.join(BUNDLE_DIR, "plugin", "hitboxes.dll")       # the one that comes with this version
 HITBOX_NATIVE = "plugins\\hitboxes\\hitboxes.dll"                     # where it goes in Soulbrandt's mods folder
-HITBOX_KEYS = "F6 characters, F7 attacks, F8 wireframe or filled, F5 hidden by walls and bodies or not"
+HITBOX_SHARED = "Local\\DemonsToolsClassicHitboxes"      # memory shared with the plugin (see plugin/hitboxes.c)
+HITBOX_FLAGS = {"hit_chars": 1, "hit_attacks": 2, "hit_filled": 4, "hit_through": 8}
 
 
 def soulbrandt_data_dir(game=None, env=os.environ):
@@ -4852,6 +4853,49 @@ def replace_file(path, data):
     except OSError:
         os.remove(path + ".new")
         raise
+
+
+class HitboxView:
+    """What the plugin shows. The app writes it in memory that both share, and the plugin follows: this works whichever
+    of the two starts first. The plugin writes Windows' clock there once a frame, which tells that it runs."""
+
+    def __init__(self, shared=None, clock=None):
+        self.shared, self.clock = shared, clock
+
+    def memory(self):
+        if self.shared is None:
+            import mmap
+            self.shared = mmap.mmap(-1, 4096, tagname=HITBOX_SHARED)
+        return self.shared
+
+    def flags(self):
+        try:
+            return struct.unpack_from("<I", self.memory(), 0)[0]
+        except (OSError, TypeError):                # not on Windows
+            return 0
+
+    def running(self):
+        try:
+            if self.clock is None:
+                import ctypes
+                self.clock = ctypes.windll.kernel32.GetTickCount
+            seen = struct.unpack_from("<I", self.memory(), 4)[0]
+            return bool(seen) and (self.clock() - seen) & 0xFFFFFFFF < 5000
+        except (OSError, TypeError, AttributeError):
+            return False
+
+    def on(self, action):
+        return bool(self.flags() & HITBOX_FLAGS[action])
+
+    def toggle(self, action, label):
+        flags = self.flags() ^ HITBOX_FLAGS[action]
+        struct.pack_into("<I", self.memory(), 0, flags)
+        return "%s %s%s" % (label, "ON" if flags & HITBOX_FLAGS[action] else "OFF",
+                            "" if self.running() else " (once the plugin runs: see the Utility tab)")
+
+    def off(self):
+        if self.flags():
+            struct.pack_into("<I", self.memory(), 0, 0)
 
 
 class HitboxPlugin:
@@ -5039,6 +5083,10 @@ ACTIONS = (
     ("mp", "Infinite MP", "Player", ""),
     ("inf_items", "Infinite consumables and arrows", "Player", ""),
     ("noclip", "No clip", "Utility", ""),
+    ("hit_chars", "Hitboxes: characters", "Utility", ""),
+    ("hit_attacks", "Hitboxes: attacks", "Utility", ""),
+    ("hit_filled", "Hitboxes: filled shapes", "Utility", ""),
+    ("hit_through", "Hitboxes: seen through walls", "Utility", ""),
     ("all_damage", "No damage (everyone)", "Enemies", ""),
     ("all_death", "No death (everyone)", "Enemies", ""),
     ("ai_off", "AI off", "Enemies", ""),
@@ -5071,7 +5119,7 @@ IN_LEVEL_ONLY = ("hp_low", "hp_full", "save_pos", "load_pos", "to_title",
                   "body_form", "skip_tutorial",
                   "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill")   # else: nothing happens
 CHECKS = ("speed", "no_damage", "no_death", "stamina", "mp", "no_roll",
-          "all_damage", "all_death", "ai_off", "one_hit", "new_ng", "new_items", "inf_items", "noclip", "start_pbwt", "start_pwwt", "tgt_freeze")
+          "all_damage", "all_death", "ai_off", "one_hit", "new_ng", "new_items", "inf_items", "noclip", "start_pbwt", "start_pwwt", "tgt_freeze") + tuple(HITBOX_FLAGS)
 
 
 def combo_name(mods, vk):
@@ -5132,6 +5180,7 @@ class Engine:
         self.spots, self.spots_changed = load_spots(), 0
         self.destination = saved_destination(self.spots)
         self.pending = None      # a warp to a spot still under way
+        self.hitboxes = HitboxView()
         self.reset()
         self.link, self.console_error, self.console_ok = "closed", None, False
         self.next_link = self.next_console = 0.0
@@ -5184,6 +5233,7 @@ class Engine:
         if self.link != "attached":
             if before == "attached":
                 self.reset()
+                self.hitboxes.off()
                 self.say("The game was closed: everything is switched off")
             self.console_ok, self.console_error, self.next_console = False, None, 0.0
             self.info = ("The window will attach once the game has loaded" if self.link == "starting"
@@ -5234,7 +5284,7 @@ class Engine:
                 "no_roll": self.no_roll.want["roll"], "new_ng": self.new_game.armed, "new_items": self.new_items.armed,
                 "start_pbwt": self.start_tendency.level == "Pure Black",
                 "start_pwwt": self.start_tendency.level == "Pure White",
-                "speed": self.speed.on}
+                "speed": self.speed.on, **{a: self.hitboxes.on(a) for a in HITBOX_FLAGS}}
 
     def _action(self, name):
         c, e = self.cheats, self.extras
@@ -5258,6 +5308,8 @@ class Engine:
                     self.require_offline()
                 self.apply_now()
             return message
+        if name in HITBOX_FLAGS:
+            return self.hitboxes.toggle(name, label)
         if name in IN_LEVEL_ONLY and not in_level(self.mem):
             return None
         return {"hp_low": lambda: set_hp_crr(self.mem, self.require_offline),
@@ -5380,7 +5432,8 @@ class Engine:
     def all_off(self):
         if self.pending:
             self.place_off()
-        for part in (self.extras, self.cheats, self.target, self.speed, self.no_roll, self.infinite, self.noclip):
+        for part in (self.extras, self.cheats, self.target, self.speed, self.no_roll, self.infinite, self.noclip,
+                     self.hitboxes):
             try:
                 part.off()
             except (CheatError, OSError) as e:
@@ -6270,8 +6323,14 @@ class Window:
         self.hitbox_button.grid(row=0, column=0, sticky="nw", padx=(0, 10))
         self.hitbox_text = tk.StringVar(value="")
         ttk.Label(hits, textvariable=self.hitbox_text, wraplength=290, justify="left").grid(row=0, column=1, sticky="w")
-        ttk.Label(hits, text=HITBOX_KEYS + ".", wraplength=390, justify="left", foreground="#8a8a8a").grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ticks = ttk.Frame(hits)
+        ticks.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        for index, (action, text) in enumerate((("hit_chars", "Characters"), ("hit_filled", "Filled shapes"),
+                                                ("hit_attacks", "Attacks"), ("hit_through", "Seen through walls"))):
+            self.checks[action] = tk.BooleanVar(value=False)
+            ttk.Checkbutton(ticks, text=text, variable=self.checks[action],
+                            command=lambda a=action: self.send("action", (a,))).grid(
+                row=index // 2, column=index % 2, sticky="w", padx=(0, 30))
         self.hitbox_state, self.hitbox_updated, self.hitbox_tick = None, False, 0
         self.show_hitboxes()
 
@@ -6299,7 +6358,8 @@ class Window:
                     "old": "A new version is ready. It installs itself once the game is closed.",
                     "new": "%s Now start Soulbrandt, open Mods (F1), choose hitboxes.dll under Plugins, then I trust it "
                            "and Restart now." % ("Updated." if self.hitbox_updated else "Installed."),
-                    "allowed": "Installed and allowed. Press the keys below while you play."}[state]
+                    "allowed": "Running in the game." if self.engine.hitboxes.running()
+                               else "Installed and allowed. It starts with the game."}[state]
         except (CheatError, OSError) as e:
             state, text = "error", str(e)
         self.hitbox_state = state

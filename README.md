@@ -70,8 +70,9 @@ again, so the shapes are drawn by the game itself. It needs Soulbrandt 0.2.2 or 
 1. On the **Utility** tab, under **Hitboxes in the game**, press **Install** while the game is closed.
 2. Start Soulbrandt, open **Mods** (F1), choose `hitboxes.dll` under **Plugins**, then **I trust it** and
    **Restart now**. Soulbrandt asks this for every plugin, and the app never answers for you.
-3. In the game: **F6** characters, **F7** attacks, **F8** wireframe or filled, **F5** hidden by walls and bodies or seen
-   through them. Nothing shows until you press a key.
+3. Tick what you want to see: **Characters**, **Attacks**, **Filled shapes** (instead of wireframes), **Seen through
+   walls** (and bodies). Each has its own hotkey on the **Hotkeys** tab. Nothing shows until you tick it, and closing the
+   app hides everything again.
 
 The shape around a character is the body the game uses for collisions, not the parts of it that can be hit.
 Soulbrandt keeps the game offline while a plugin is on.
@@ -131,7 +132,7 @@ players have to allow the file again each time it changes. After changing the so
 the `plugin` folder:
 
 ```
-x86_64-w64-mingw32-gcc -std=gnu11 -Wall -Wextra -O2 -shared -static-libgcc -s -Wl,--dynamicbase,--nxcompat,--no-insert-timestamp -o hitboxes.dll hitboxes.c -luser32
+x86_64-w64-mingw32-gcc -std=gnu11 -Wall -Wextra -O2 -shared -static-libgcc -s -Wl,--dynamicbase,--nxcompat,--no-insert-timestamp -o hitboxes.dll hitboxes.c
 ```
 
 To build the exe yourself, double-click `build_exe.bat` on Windows. It installs PyInstaller and writes
