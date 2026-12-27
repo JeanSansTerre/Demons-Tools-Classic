@@ -5183,7 +5183,7 @@ def attack_name(numbers, flying=False, spell=-1):
 class EnemyAttacks:
     """Makes the locked-on enemy repeat an attack. The plugin does it, and tells which attacks it has seen."""
 
-    OFF, LAST, CHOSEN = 0, 1, 2
+    OFF, LAST, CHOSEN, NEXT = 0, 1, 2, 3
 
     def __init__(self, view):
         self.view = view
@@ -5220,11 +5220,11 @@ class EnemyAttacks:
             for i in range(min(count, ATTACKS_MOST)):
                 uid, about, *numbers = struct.unpack_from("<8I", raw, 32 * (i + 1))
                 attacks[uid] = attack_name(numbers[:about & 0xFF], bool(about >> 8 & 0xFF), (about >> 16) - 1)
-            return {"kind": kind, "attacks": attacks, "last": last, "forced": forced, "state": state, "repeats": repeats}
+            return {"works": works, "kind": kind, "attacks": attacks, "last": last, "forced": forced, "state": state, "repeats": repeats}
         return self.told
 
     def on(self):
-        return self.mode == self.LAST
+        return self.mode != self.OFF
 
     def ask(self, mode, choice=0):
         self.mode, self.choice = mode, choice
@@ -5236,6 +5236,13 @@ class EnemyAttacks:
     def toggle(self):
         self.ask(self.OFF if self.on() else self.LAST)
         return "Repeat last attack %s%s" % ("ON" if self.on() else "OFF", self.later())
+
+    def pick_next(self):
+        """It chooses again by itself, and the attack it does then is the one it repeats."""
+        if self.told and self.told["works"] < 2:
+            return "Pick next attack: restart the game first, for the new version of the plugin"
+        self.ask(self.NEXT)
+        return "The next attack will be repeated%s" % self.later()
 
     def pick(self, uid):
         """One of the attacks in the list, or 0: the enemy's own choice."""
@@ -5258,7 +5265,7 @@ class EnemyAttacks:
         told = self.told
         if self.mode == self.OFF or not told:
             return 0
-        uid = told["forced"] if self.mode == self.LAST else self.choice
+        uid = self.choice if self.mode == self.CHOSEN else told["forced"]
         return uid if uid in told["attacks"] else 0
 
     def text(self):
@@ -5271,7 +5278,7 @@ class EnemyAttacks:
             return "Lock on to an enemy and let it attack: its attacks are listed here."
         now = self.current()
         if self.mode != self.OFF and not now:
-            return "Waiting for its next attack." if self.mode == self.LAST else "This enemy doesn't have the chosen attack."
+            return "This enemy doesn't have the chosen attack." if self.mode == self.CHOSEN else "Waiting for its next attack."
         if now and told["state"] == 3:
             return "It can't do this attack right now. It tries again after another one."
         return "Last attack: %s" % attacks.get(told["last"], "none yet")
@@ -5496,7 +5503,8 @@ ACTIONS = (
     ("tgt_kill", "Kill locked-on enemy", "Enemies", ""),
     ("tgt_freeze", "Freeze locked-on enemy", "Enemies", ""),
     ("atk_repeat", "Repeat last attack", "Enemies", ""),
-    ("atk_next", "Next attack in the list", "Enemies", ""),
+    ("atk_pick", "Pick next attack", "Enemies", ""),
+    ("atk_next", "Attack list: next one", "Enemies", ""),
     ("no_roll", "No roll or backstep", "Player", ""),
     ("hp_low", "CRR", "Player", ""),
     ("hp_full", "Full HP", "Player", ""),
@@ -5753,6 +5761,7 @@ class Engine:
                 "warp": self.go, "open_shop": self.open_shop,
                 **{a: lambda s=s: open_page(self.mem, self.require_offline, *s) for a, s in SERVICES.items()},
                 "tgt_kill": self.target.kill, "atk_repeat": self.attacks.toggle, "atk_next": self.attacks.next,
+                "atk_pick": self.attacks.pick_next,
                 "phalanx_door": lambda: self.level_event("phalanx_door"),
                 "idol_priest": lambda: self.level_event("idol_priest")}[name]()
 
@@ -6692,6 +6701,7 @@ class Window:
         box.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(10, 0))
         box.columnconfigure(1, weight=1)
         self.action_row(box, 0, "atk_repeat")
+        self.action_button(box, "atk_pick", width=16).grid(row=0, column=2, sticky="e")
         ttk.Label(box, text="Attack").grid(row=1, column=0, sticky="w", pady=(6, 0))
         self.attack, self.attack_ids, self.attack_names = tk.StringVar(value=OWN_CHOICE), [0], [OWN_CHOICE]
         self.attack_list = ttk.Combobox(box, textvariable=self.attack, state="readonly", values=[OWN_CHOICE])

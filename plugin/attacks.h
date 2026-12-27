@@ -74,6 +74,7 @@ typedef struct {
 #define MODE_OFF        0u
 #define MODE_LAST       1u            /* the last attack seen when it was asked, or the first one after that */
 #define MODE_CHOSEN     2u
+#define MODE_NEXT       3u            /* the first attack to start after it was asked */
 
 /* The app's side, then the plugin's, in the shared memory. */
 #define SHARED_ASKED    256u          /* in words */
@@ -82,7 +83,7 @@ typedef struct {
 typedef struct { uint32_t mode, target, choice, request; } asked_t;
 typedef struct { uint32_t uid, count, numbers[MAX_NUMBERS]; } told_attack_t;
 typedef struct {
-    uint32_t works;                   /* 1: the hooks are in */
+    uint32_t works;                   /* the hooks are in; 2: MODE_NEXT is known too */
     uint32_t turn;                    /* odd while the rest is being written */
     uint32_t kind, count, last, forced, state, repeats;
     told_attack_t attacks[KIND_ATTACKS];
@@ -391,6 +392,7 @@ static void seen(mind_t* m)
     to->used = k->used = ++s_attack_clock;
     k->last = uid;
     s_repeats += uid == s_forced;
+    if (s_mode == MODE_NEXT && !s_forced && m->ai == s_target_ai) s_forced = uid, s_forced_kind = m->kind;
 }
 
 /* The AI of a character; 0 when it has none. */
@@ -454,9 +456,10 @@ static void attacks_frame(void)
         s_api->log("attacks", "wanted: %u, attack %u of enemy %u", s_mode, s_choice, s_target_kind);
     }
     if (s_mode == MODE_OFF) s_forced = 0;
-    /* Another kind of enemy: the choice stays with the first one, unless it is "the last attack". */
+    /* Another kind of enemy: the choice stays with the first one, unless it is the last attack or the next. */
     if (s_mode == MODE_LAST && k && s_target_ai && (!s_forced || s_forced_kind != s_target_kind))
         s_forced = k->last, s_forced_kind = s_target_kind;
+    if (s_mode == MODE_NEXT && s_target_ai && s_forced_kind != s_target_kind) s_forced = 0;
     if (s_mode == MODE_CHOSEN && !s_forced && attack_by_uid(k, s_choice))
         s_forced = s_choice, s_forced_kind = s_target_kind;
 
@@ -499,5 +502,5 @@ static void attacks_init(void)
         s_api->log("attacks", "the enemies' decisions were not found: attacks can't be repeated");
         return;
     }
-    if (s_shared) ((volatile told_t*)((volatile uint32_t*)s_shared + SHARED_TOLD))->works = 1;
+    if (s_shared) ((volatile told_t*)((volatile uint32_t*)s_shared + SHARED_TOLD))->works = 2;
 }

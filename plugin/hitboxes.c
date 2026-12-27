@@ -15,7 +15,7 @@
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "20"
+#define HITBOX_VERSION "21"
 
 #include <math.h>
 #include <string.h>

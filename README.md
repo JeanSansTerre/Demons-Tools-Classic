@@ -100,13 +100,15 @@ The same plugin can make an enemy do one attack over and over, to practise again
 plugin running and the enemy locked on:
 
 - **Repeat last attack**: it keeps doing what it did last. If it hasn't attacked yet, it repeats its first one.
+- **Pick next attack**: it chooses by itself again, and the next attack it does becomes the repeated one.
 - **Attack**: a list of what this kind of enemy has done since you started the game. Pick one, or **Its own choice** to
   stop. The game has numbers for most attacks, not names; **Last attack** below the list tells you which one you just saw.
 
-The enemy finishes what it is doing first, and walks up to you when the attack needs it. When it can't do the attack (it is
-flying, for example), it does something else and tries again. The choice stays when you lock on to another enemy of the
-same kind, and only the enemy you locked on to last is affected. Both have a hotkey: **Repeat last attack** and
-**Next attack in the list**. Attacks that belong to a boss's scripted scenes can't be repeated.
+The enemy finishes what it is doing first, and walks up to you when the attack needs it. When it can't do the attack (it
+is flying, for example), it does something else and tries again. The choice stays when you lock on to another enemy of
+the same kind, and only the enemy you locked on to last is affected. There are hotkeys for all of it: **Repeat last
+attack**, **Pick next attack** and **Attack list: next one**. Attacks that belong to a boss's scripted scenes can't be
+repeated.
 
 ## About the plugin
 
