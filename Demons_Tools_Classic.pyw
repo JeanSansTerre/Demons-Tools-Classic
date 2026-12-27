@@ -6400,11 +6400,13 @@ COLOURS = {"bg": "#0f0f0f", "card": "#1d1d1b", "panel": "#2e2e2b", "hi": "#44443
 
 
 # the box above the game mod's Install button
-MOD_INFO = (("What it is", "A small optional add-on that runs inside the game, through Soulbrandt's own Mods window."),
+MOD_INFO = (("What it is", "A small optional add-on that runs inside the game, through Soulbrandt's own Mods window. "
+                           "The game stays offline while it is on."),
             ("Debug tab", "Shows hitboxes, hurtboxes, map collision, navmesh, event triggers, enemy paths, sight and sounds, "
                           "and hides the map, objects, characters or effects."),
             ("Enemies tab", "Makes the locked-on enemy repeat an attack, or do the one you pick."),
-            ("Good to know", "Everything else works without it. Soulbrandt keeps the game offline while it is on."))
+            ("Turn it on", "After Install, start Soulbrandt and open Mods (F1). Under Plugins, choose demons_tools_classic.dll, "
+                           "then I trust it and Restart now. Soulbrandt asks again when an update changes the mod."))
 
 
 class PickList:
@@ -7008,8 +7010,7 @@ class Window:
                     "missing": "This copy of the app came without the game mod.",
                     "absent": "Not installed. Close the game, then press Install.",
                     "old": "A new version is ready. It installs itself once the game is closed.",
-                    "new": "%s Now start Soulbrandt, open Mods (F1), choose demons_tools_classic.dll under Plugins, then I trust it "
-                           "and Restart now." % ("Updated." if self.hitbox_updated else "Installed."),
+                    "new": "%s Now turn it on in Soulbrandt, as described above." % ("Updated." if self.hitbox_updated else "Installed."),
                     "allowed": "Running in the game." if self.engine.hitboxes.running()
                                else "Installed and allowed. It starts with the game."}[state]
         except (CheatError, OSError) as e:
