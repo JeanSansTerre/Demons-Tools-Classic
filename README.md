@@ -3,8 +3,9 @@
 A cheat and training window for **Demon's Souls (US, BLUS30443)** running in **Soulbrandt** (the PC static
 recompilation). It is meant for offline play, practice and speedrun preparation.
 
-The app only reads and writes the game's data in memory. It never injects or calls game code, and it works with a
-stock Soulbrandt (tested with 0.2.1).
+The app only reads and writes the game's data in memory, and it works with a stock Soulbrandt (tested with 0.2.1). It
+never injects anything into the game. The hitbox view is the one part that runs inside the game: an optional Soulbrandt
+plugin, which you install with a button and then allow in Soulbrandt yourself.
 
 > **Offline only.** The app refuses to change anything while the game is online. Back up your save before using
 > anything that edits your character or inventory. Use it at your own risk.
@@ -53,11 +54,34 @@ materials; learn spells and miracles. Search across all categories.
 memorization without the Nexus trainer, open the Phalanx door, kill the Fool's Idol dregling, world tendency per
 archstone (and all Pure Black / Pure White).
 
+**Hitboxes in the game** (Utility tab): see below.
+
 **Game**: game speed with a ticked switch and faster / slower hotkeys, Quitout (back to the title without saving),
 skip the tutorial, and start options for new characters: NG+5, a chosen starting weapon, all Pure Black or all Pure
 White at the start. The start options begin unticked every time the app starts.
 
 **Hotkeys**: every action with its key.
+
+## Hitboxes in the game
+
+The game still has the code its developers used to draw hitboxes. A small plugin (`plugin/hitboxes.c`) makes it run
+again, so the shapes are drawn by the game itself. It needs Soulbrandt 0.2.2 or newer, on Windows.
+
+1. On the **Utility** tab, under **Hitboxes in the game**, press **Install** while the game is closed.
+2. Start Soulbrandt, open **Mods** (F1), choose `hitboxes.dll` under **Plugins**, then **I trust it** and
+   **Restart now**. Soulbrandt asks this for every plugin, and the app never answers for you.
+3. In the game: **F6** characters, **F7** attacks, **F8** wireframe or filled, **F5** hidden by walls and bodies or seen
+   through them. Nothing shows until you press a key.
+
+The shape around a character is the body the game uses for collisions, not the parts of it that can be hit.
+Soulbrandt keeps the game offline while a plugin is on.
+
+When an update of the app brings a new version of the plugin, the app installs it by itself once the game is closed, and
+Soulbrandt asks you to allow the changed file again. **Remove** takes everything away.
+
+The app adds the plugin to Soulbrandt's mod profile (`mods\soulbrandt.me3`) and leaves your own mods as they are. If you
+had no profile, it makes one with the mods you have on: Soulbrandt's Mods window then shows them but can't change them
+until you press **Remove**.
 
 ## Pictures and icon
 
@@ -102,10 +126,19 @@ downloads that exe.
 `1.0.1 test 12`. To try a branch before merging it, run the same workflow on that branch without **release** ticked.
 Pull requests only check that the exe builds.
 
+**The hitbox plugin:** `plugin/hitboxes.dll` is built from `plugin/hitboxes.c` and kept in the repository, because
+players have to allow the file again each time it changes. After changing the source, build it again with MinGW-w64, in
+the `plugin` folder:
+
+```
+x86_64-w64-mingw32-gcc -std=gnu11 -Wall -Wextra -O2 -shared -static-libgcc -s -Wl,--dynamicbase,--nxcompat,--no-insert-timestamp -o hitboxes.dll hitboxes.c -luser32
+```
+
 To build the exe yourself, double-click `build_exe.bat` on Windows. It installs PyInstaller and writes
 `dist\Demons_Tools_Classic.exe`, with the icon and pictures inside. The program saves its settings in the folder the
 exe is in.
 
 ## License
 
-MIT, see `LICENSE`.
+MIT, see `LICENSE`. `plugin/des_plugin.h` is Soulbrandt's plugin interface, under its own MIT license
+(`plugin/des_plugin.LICENSE`).
