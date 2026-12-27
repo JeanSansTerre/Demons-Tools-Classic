@@ -296,11 +296,28 @@ static int room(uint32_t buffer, uint32_t need)
     return 0;
 }
 
+/* What one frame may send to the renderer, in bytes. Its output buffer is about 6 MB, shared with the game's own
+ * picture, and Soulbrandt stops the renderer for good when it waits too long for room there: too many shapes at once
+ * froze the game. What is nearest to the player goes first, and the rest is left out. */
+#define FRAME_BYTES     (256 * 1024)
+#define ATTACK_LINES    (23 * 1024)   /* an attack's shape, measured: as lines, all of them, and filled */
+#define ATTACK_FILLED   (29 * 1024)
+
+static int s_left;                        /* of FRAME_BYTES */
+static unsigned s_cut;                    /* shapes left out, for the log */
+
 static int draw_attack(des_plugin_ctx* ctx, uint32_t buffer, uint32_t attack)
 {
     if (!readable(attack, ATK_SIZE) || !readable(rd(attack + ATK_SHAPE), 0x40)) return 1;
     if (rd(attack + ATK_OWNER) == 0xFFFFFFFFu) return 1;
     if (!room(buffer, ROOM_ATTACK)) return 0;
+    const int lines = s_wire && !s_show_filled;
+    const int bytes = lines ? ATTACK_LINES / (int)s_attack_strips * (s_bodies_hide ? 2 : 1) : ATTACK_FILLED;
+    if (bytes > s_left) {
+        s_cut++;
+        return 0;
+    }
+    s_left -= bytes;
     s_attacks++;
     call_game(ctx, s_draw_attack, attack, 0, 0);
     return 1;
@@ -740,16 +757,11 @@ static const float s_view_rgb[VIEWS][3] = {
 /* How solid each is. Lines and fills must stay further apart than all the steps below together. */
 static const float s_view_alpha[VIEWS] = {0.80f, 0.25f, 0.80f, 0.80f, 0.80f, 0.12f, 0.80f, 0.16f, 0.80f, 0.20f, 0.80f, 0.30f, 0.40f};
 
-/* What one frame may send to the renderer, in bytes. Its output buffer is about 6 MB, shared with the game's own
- * picture, and Soulbrandt stops the renderer for good when it waits too long for room there: too many shapes at once
- * froze the game. What is nearest to the player goes first, and the rest is left out. */
-#define FRAME_BYTES     (256 * 1024)
 #define NAV_BYTES       (112 * 1024)  /* the navmesh's part of it: it comes closer rather than take more */
 #define POINT_BYTES     (2 * (int)VERTEX_SIZE)
 #define SEGMENT_BYTES   24
 #define FILL_BYTES      32            /* a capsule's: its triangles share their corners */
 #define NAV_FILL_BYTES  108           /* the navmesh's: they may not */
-#define ATTACK_BYTES    (33 * 1024)
 
 #define CHR_PARTS       0x14u         /* in its physics -> +0x1C: the body parts, +8 where and +0xC how many */
 #define PART_SHAPE      0x10u
@@ -783,8 +795,6 @@ static view_t* s_view;                    /* the one being filled */
 static unsigned s_frame;                  /* which of s_views this frame fills */
 static unsigned s_parts, s_other_parts, s_other_kind;   /* body parts drawn, and ones of a shape not known, for the log */
 static volatile unsigned s_carried;
-static int s_left;                        /* of FRAME_BYTES */
-static unsigned s_cut;                    /* lines and triangles left out, for the log */
 static float s_nav_near;
 static int s_fill_bytes = FILL_BYTES;
 
@@ -1710,7 +1720,7 @@ static void report(double ms)
                    s_rays ? s_rays_ms / s_rays : 0.0, ray_world());
     s_rays = s_rays_hit = 0;
     s_rays_ms = 0.0;
-    if (s_cut) s_api->log("hitboxes", "too much for one frame: %u lines and triangles left out", s_cut);
+    if (s_cut) s_api->log("hitboxes", "too much for one frame: %u shapes left out", s_cut);
     s_cut = 0;
     s_carried = 0;
     s_parts = s_other_parts = 0;
@@ -1759,8 +1769,11 @@ static void submit(des_plugin_ctx* ctx)
             ask_state(layer);
             if (s_show_attacks) draw_attacks(ctx, buffer);
             set_look(buffer, next, wire, wire ? 1.0f : 0.5f, 0);   /* in the game's colours: they tell an attack's state */
-            s_attack_strips = s_attacks > 6 ? 3 : s_attacks > 3 ? 2 : 1;
-            s_left -= (int)(s_attacks * ATTACK_BYTES / s_attack_strips) * (s_bodies_hide ? 2 : 1);
+            /* Fewer lines at once, but more only after a while: the renderer may still be at an earlier frame. */
+            static unsigned calm;
+            const uint32_t strips = s_attacks > 6 ? 3 : s_attacks > 3 ? 2 : 1;
+            calm = strips < s_attack_strips ? calm + 1 : 0;
+            if (strips > s_attack_strips || calm > 30) s_attack_strips = strips, calm = 0;
             if (body) draw_views(ctx, layer, buffer, body);
             show_layer(ctx, gfx, layer, camera);
             report(now_ms() - from);
