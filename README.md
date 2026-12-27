@@ -43,7 +43,8 @@ set your own HP (and CRR / full HP buttons), body form, save and load position, 
 
 **Enemies**: no damage and no death for everyone, AI off. For the locked-on enemy: kill, freeze, set HP (full, 75,
 50, 25 %), and live bars for HP, bleed, poison and plague with status indicators (also in a small always-on-top
-Target window).
+Target window). With the plugin from the **Views** tab, also: repeat its last attack, or pick which attack it does (see
+below).
 
 **Travel**: warp to archstones, fog gates and your own saved spots.
 
@@ -87,6 +88,22 @@ again, and uses it to draw other things players never see. It needs Soulbrandt 0
 | 3D sight and sound | enemy sight within 20 m, up and down too, and sounds as balls, instead of flat on the ground |
 | Filled hitboxes and navmesh | instead of lines only |
 | Show through walls | walls no longer hide the shapes; characters still hide the lines behind them, but not filled shapes |
+
+## Repeating an enemy's attack
+
+The same plugin can make an enemy do one attack over and over, to practise against it. On the **Enemies** tab, with the
+plugin running and the enemy locked on:
+
+- **Repeat last attack**: it keeps doing what it did last. If it hasn't attacked yet, it repeats its first one.
+- **Attack**: a list of what this kind of enemy has done since you started the game. Pick one, or **Its own choice** to
+  stop. The game has numbers for most attacks, not names; **Last attack** below the list tells you which one you just saw.
+
+The enemy finishes what it is doing first, and walks up to you when the attack needs it. When it can't do the attack (it is
+flying, for example), it does something else and tries again. The choice stays when you lock on to another enemy of the
+same kind, and only the enemy you locked on to last is affected. Both have a hotkey: **Repeat last attack** and
+**Next attack in the list**. Attacks that belong to a boss's scripted scenes can't be repeated.
+
+## About the plugin
 
 Soulbrandt keeps the game offline while a plugin is on.
 
@@ -140,7 +157,7 @@ downloads that exe.
 `1.0.1 test 12`. To try a branch before merging it, run the same workflow on that branch without **release** ticked.
 Pull requests only check that the exe builds.
 
-**The plugin for the hidden views:** `plugin/hitboxes.dll` is built from `plugin/hitboxes.c` and kept in the repository, because
+**The plugin for the hidden views:** `plugin/hitboxes.dll` is built from `plugin/hitboxes.c` and `plugin/attacks.h` and kept in the repository, because
 players have to allow the file again each time it changes. After changing the source, build it again with MinGW-w64, in
 the `plugin` folder:
 

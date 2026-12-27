@@ -9,11 +9,13 @@
  * The developers saw wireframes, made of lines, and Soulbrandt can't draw those. So each line is turned into a thin
  * strip of triangles, always facing the camera and as wide on the screen near as far.
  *
+ * It also makes an enemy repeat an attack, or do the one the player picked: attacks.h.
+ *
  * What to show is chosen in Demon's Tools Classic: the app and this plugin share a small piece of memory (SHARED_NAME).
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "19"
+#define HITBOX_VERSION "20"
 
 #include <math.h>
 #include <string.h>
@@ -2197,6 +2199,8 @@ static int open_shared(void)
     return s_shared != 0;
 }
 
+#include "attacks.h"
+
 static void every_frame(void* user)
 {
     static uint32_t was;
@@ -2208,6 +2212,7 @@ static void every_frame(void* user)
     const uint32_t wanted = s_shared->wanted;
     s_wanted = wanted;
     hide_things();
+    attacks_frame();
     if (wanted == was) return;
     was = wanted;
     s_show_characters = (wanted & SHOW_CHARACTERS) != 0;
@@ -2256,5 +2261,6 @@ EXPORT int des_plugin_init(const des_plugin_api* api)
     api->on_frame(every_frame, 0);
     api->log("hitboxes", open_shared() ? "version " HITBOX_VERSION " ready: Demon's Tools Classic chooses what it shows"
                                        : "version " HITBOX_VERSION ": the app can't reach it, so nothing will show");
+    attacks_init();
     return 0;
 }

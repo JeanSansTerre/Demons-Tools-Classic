@@ -4916,6 +4916,127 @@ class HitboxView:
             struct.pack_into("<I", self.memory(), 0, 0)
 
 
+ATTACKS_ASKED, ATTACKS_TOLD = 1024, 1088        # bytes, in the memory shared with the plugin (see plugin/attacks.h)
+ATTACKS_MOST = 16
+OWN_CHOICE = "Its own choice"
+HAND_ATTACKS = {0: "right hand", 1: "strong right hand", 2: "push", 3: "left hand", 6: "left hand magic",
+                21: "right hand magic"}         # enemies that fight like players; others have a number for each move
+
+
+def attack_name(numbers, flying=False, spell=-1):
+    """An attack as the list shows it: the game's own numbers, in order."""
+    parts = []
+    for n in numbers:
+        name = HAND_ATTACKS.get(n, str(n))
+        if parts and parts[-1][0] == name:
+            parts[-1][1] += 1
+        else:
+            parts.append([name, 1])
+    text = " + ".join(name if times == 1 else "%s x%d" % (name, times) for name, times in parts)
+    return text + (" (spell %d)" % (spell + 1) if spell >= 0 else "") + (" (in the air)" if flying else "")
+
+
+class EnemyAttacks:
+    """Makes the locked-on enemy repeat an attack. The plugin does it, and tells which attacks it has seen."""
+
+    OFF, LAST, CHOSEN = 0, 1, 2
+
+    def __init__(self, view):
+        self.view = view
+        self.mode, self.choice, self.target = self.OFF, 0, 0
+        self.told = None
+
+    def write(self):
+        memory = self.view.memory()
+        asked = struct.unpack_from("<I", memory, ATTACKS_ASKED + 12)[0]
+        struct.pack_into("<3I", memory, ATTACKS_ASKED, self.mode, self.target, self.choice)
+        struct.pack_into("<I", memory, ATTACKS_ASKED + 12, (asked + 1) & 0xFFFFFFFF)     # last: the plugin looks at it
+
+    def follow(self, character):
+        """Which enemy is locked on; without one, the plugin stays with the last."""
+        self.target = character or 0
+        try:
+            struct.pack_into("<I", self.view.memory(), ATTACKS_ASKED + 4, self.target)
+        except (OSError, TypeError):                # not on Windows
+            pass
+        self.told = self.read()
+
+    def read(self):
+        """What the plugin says, or None when it isn't running (or is an older one, without this)."""
+        if not self.view.running():
+            return None
+        for _ in range(5):
+            raw = bytes(self.view.memory()[ATTACKS_TOLD:ATTACKS_TOLD + 32 * (1 + ATTACKS_MOST)])
+            works, turn, kind, count, last, forced, state, repeats = struct.unpack_from("<8I", raw)
+            if not works:
+                return None
+            if turn % 2 or struct.unpack_from("<I", self.view.memory(), ATTACKS_TOLD + 4)[0] != turn:
+                continue                            # it was writing
+            attacks = {}
+            for i in range(min(count, ATTACKS_MOST)):
+                uid, about, *numbers = struct.unpack_from("<8I", raw, 32 * (i + 1))
+                attacks[uid] = attack_name(numbers[:about & 0xFF], bool(about >> 8 & 0xFF), (about >> 16) - 1)
+            return {"kind": kind, "attacks": attacks, "last": last, "forced": forced, "state": state, "repeats": repeats}
+        return self.told
+
+    def on(self):
+        return self.mode == self.LAST
+
+    def ask(self, mode, choice=0):
+        self.mode, self.choice = mode, choice
+        self.write()
+
+    def later(self):
+        return "" if self.told else " (once the plugin runs: see the Views tab)"
+
+    def toggle(self):
+        self.ask(self.OFF if self.on() else self.LAST)
+        return "Repeat last attack %s%s" % ("ON" if self.on() else "OFF", self.later())
+
+    def pick(self, uid):
+        """One of the attacks in the list, or 0: the enemy's own choice."""
+        self.ask(self.CHOSEN if uid else self.OFF, uid)
+        name = (self.told or {"attacks": {}})["attacks"].get(uid)
+        return "Enemy attack: %s%s" % (name or "its own choice", self.later())
+
+    def next(self):
+        """The hotkey: the attack after the one it repeats now, and after the last its own choice again."""
+        told = self.told
+        if not told:
+            return "Enemy attack: the plugin isn't running (see the Views tab)"
+        if not told["attacks"]:
+            return "Enemy attack: none seen yet"
+        turn = [0] + list(told["attacks"])
+        return self.pick(turn[(turn.index(self.current()) + 1) % len(turn)])
+
+    def current(self):
+        """The attack it was told to do, 0 when none."""
+        told = self.told
+        if self.mode == self.OFF or not told:
+            return 0
+        uid = told["forced"] if self.mode == self.LAST else self.choice
+        return uid if uid in told["attacks"] else 0
+
+    def text(self):
+        """One line for the window."""
+        told = self.told
+        if told is None:
+            return "Needs the plugin from the Views tab, running in the game."
+        attacks = told["attacks"]
+        if not attacks:
+            return "Lock on to an enemy and let it attack: its attacks are listed here."
+        now = self.current()
+        if self.mode != self.OFF and not now:
+            return "Waiting for its next attack." if self.mode == self.LAST else "This enemy doesn't have the chosen attack."
+        if now and told["state"] == 3:
+            return "It can't do this attack right now. It tries again after another one."
+        return "Last attack: %s" % attacks.get(told["last"], "none yet")
+
+    def off(self):
+        if self.mode != self.OFF:
+            self.ask(self.OFF)
+
+
 class HitboxPlugin:
     """The plugin that makes the game draw its hitboxes: its file in Soulbrandt's mods folder, and its lines in the mod
     profile there (soulbrandt.me3, a TOML file). The player's own mods stay as they are. Soulbrandt only loads the
@@ -5122,6 +5243,8 @@ ACTIONS = (
     ("one_hit", "One hit kills", "Player", ""),
     ("tgt_kill", "Kill locked-on enemy", "Enemies", ""),
     ("tgt_freeze", "Freeze locked-on enemy", "Enemies", ""),
+    ("atk_repeat", "Repeat last attack", "Enemies", ""),
+    ("atk_next", "Next attack in the list", "Enemies", ""),
     ("no_roll", "No roll or backstep", "Player", ""),
     ("hp_low", "CRR", "Player", ""),
     ("hp_full", "Full HP", "Player", ""),
@@ -5149,7 +5272,7 @@ IN_LEVEL_ONLY = ("hp_low", "hp_full", "save_pos", "load_pos", "to_title",
                   "body_form", "skip_tutorial",
                   "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill")   # else: nothing happens
 CHECKS = ("speed", "freeze", "no_damage", "no_death", "stamina", "mp", "no_roll",
-          "all_damage", "all_death", "ai_off", "one_hit", "new_ng", "new_items", "inf_items", "noclip", "start_pbwt", "start_pwwt", "tgt_freeze") + tuple(HITBOX_FLAGS)
+          "all_damage", "all_death", "ai_off", "one_hit", "new_ng", "new_items", "inf_items", "noclip", "start_pbwt", "start_pwwt", "tgt_freeze", "atk_repeat") + tuple(HITBOX_FLAGS)
 
 
 def combo_name(mods, vk):
@@ -5211,6 +5334,7 @@ class Engine:
         self.destination = saved_destination(self.spots)
         self.pending = None      # a warp to a spot still under way
         self.hitboxes = HitboxView()
+        self.attacks = EnemyAttacks(self.hitboxes)
         self.reset()
         self.link, self.console_error, self.console_ok = "closed", None, False
         self.next_link = self.next_console = 0.0
@@ -5264,6 +5388,7 @@ class Engine:
             if before == "attached":
                 self.reset()
                 self.hitboxes.off()
+                self.attacks.off()
                 self.say("The game was closed: everything is switched off")
             self.console_ok, self.console_error, self.next_console = False, None, 0.0
             self.info = ("The window will attach once the game has loaded" if self.link == "starting"
@@ -5314,7 +5439,8 @@ class Engine:
                 "no_roll": self.no_roll.want["roll"], "new_ng": self.new_game.armed, "new_items": self.new_items.armed,
                 "start_pbwt": self.start_tendency.level == "Pure Black",
                 "start_pwwt": self.start_tendency.level == "Pure White",
-                "speed": self.speed.on, "freeze": self.speed.frozen, **{a: self.hitboxes.on(a) for a in HITBOX_FLAGS}}
+                "speed": self.speed.on, "freeze": self.speed.frozen, "atk_repeat": self.attacks.on(),
+                **{a: self.hitboxes.on(a) for a in HITBOX_FLAGS}}
 
     def _action(self, name):
         c, e = self.cheats, self.extras
@@ -5355,7 +5481,7 @@ class Engine:
                 "all_pbwt": lambda: self.set_all("Pure Black"),
                 "all_pwwt": lambda: self.set_all("Pure White"),
                 "warp": self.go,
-                "tgt_kill": self.target.kill,
+                "tgt_kill": self.target.kill, "atk_repeat": self.attacks.toggle, "atk_next": self.attacks.next,
                 "phalanx_door": lambda: self.level_event("phalanx_door"),
                 "idol_priest": lambda: self.level_event("idol_priest")}[name]()
 
@@ -5463,7 +5589,7 @@ class Engine:
         if self.pending:
             self.place_off()
         for part in (self.extras, self.cheats, self.target, self.speed, self.no_roll, self.infinite, self.noclip,
-                     self.hitboxes):
+                     self.hitboxes, self.attacks):
             try:
                 part.off()
             except (CheatError, OSError) as e:
@@ -5495,6 +5621,8 @@ class Engine:
                 self.target_hp(argument)
             elif command == "target_hp_pct":
                 self.target_hp_pct(argument)
+            elif command == "attack":
+                self.say(self.attacks.pick(argument))
             elif command == "target_watch":
                 self.target_watch = bool(argument)
                 self.target_info = None
@@ -5570,6 +5698,7 @@ class Engine:
                     log("target effect %d (state %d) is not named yet" % (effect[0], effect[1]))
         except (CheatError, OSError):
             self.target_info = None
+        self.attacks.follow((self.target_info or {}).get("character"))
 
     def target_hp_pct(self, percent):
         try:
@@ -6257,6 +6386,36 @@ class Window:
             fill = bar.create_rectangle(0, 0, 0, 12, width=0, fill=BAR_COLOURS[name])
             self.main_bars[name] = (label, bar, fill)
         self.target_window = None
+        box = ttk.LabelFrame(frame, text="LOCKED-ON TARGET'S ATTACKS", padding=6)
+        box.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        box.columnconfigure(1, weight=1)
+        self.action_row(box, 0, "atk_repeat")
+        ttk.Label(box, text="Attack").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.attack, self.attack_ids, self.attack_names = tk.StringVar(value=OWN_CHOICE), [0], [OWN_CHOICE]
+        self.attack_list = ttk.Combobox(box, textvariable=self.attack, state="readonly", values=[OWN_CHOICE])
+        self.attack_list.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(6, 0), pady=(6, 0))
+        self.attack_list.bind("<<ComboboxSelected>>", self.attack_picked)
+        self.attack_text = tk.StringVar(value="")
+        ttk.Label(box, textvariable=self.attack_text, foreground="#8a8a8a", wraplength=430, justify="left").grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+    def attack_picked(self, event=None):
+        self.send("attack", self.attack_ids[max(0, self.attack_list.current())])
+
+    def show_attacks(self):
+        """The attacks seen on the locked-on enemy, and the one it was told to do."""
+        attacks = self.engine.attacks
+        self.attack_text.set(attacks.text())
+        if not self.engine.commands.empty():
+            return                                  # your pick is still under way
+        known = attacks.told["attacks"] if attacks.told else {}
+        ids, names = [0] + list(known), [OWN_CHOICE] + list(known.values())
+        if (ids, names) != (self.attack_ids, self.attack_names):
+            self.attack_ids, self.attack_names = ids, names
+            self.attack_list.configure(values=names)
+        name = known.get(attacks.current(), OWN_CHOICE)
+        if self.attack.get() != name:
+            self.attack.set(name)
 
     def build_travel(self, frame):
         tk, ttk = self.tk, self.ttk
@@ -7066,6 +7225,7 @@ class Window:
         kind = engine.start.kind
         self.start_text.set("Character: %s" % kind if kind else "Character: none yet")
         self.show_target()
+        self.show_attacks()
         if self.target_window is not None:
             self.remember_window(self.target_window, "target_position")
         self.show_my_hp()
