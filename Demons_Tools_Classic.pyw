@@ -5061,9 +5061,10 @@ def start_game(path, popen=subprocess.Popen, debug_menu=False):
 
 # ---------------------------------------------------------------- hitbox view
 
-HITBOX_DLL = os.path.join(BUNDLE_DIR, "plugin", "hitboxes.dll")       # the one that comes with this version
-HITBOX_NATIVE = "plugins\\hitboxes\\hitboxes.dll"                     # where it goes in Soulbrandt's mods folder
-HITBOX_SHARED = "Local\\DemonsToolsClassicHitboxes"      # memory shared with the plugin (see plugin/hitboxes.c)
+HITBOX_DLL = os.path.join(BUNDLE_DIR, "plugin", "demons_tools_classic.dll")   # the one that comes with this version
+HITBOX_NATIVE = "plugins\\demons_tools_classic\\demons_tools_classic.dll"             # where it goes in Soulbrandt's mods folder
+OLD_NATIVE = "plugins\\hitboxes\\hitboxes.dll"                        # its name up to version 22 of the plugin
+HITBOX_SHARED = "Local\\DemonsToolsClassicHitboxes"      # memory shared with the plugin (see plugin/demons_tools_classic.c)
 HITBOX_FLAGS = {"hit_chars": 1, "hit_attacks": 2, "hit_filled": 4,
                 "hit_through": 0x4008,      # through walls (8), but not through characters (0x4000)
                 "view_navmesh": 0x10, "view_paths": 0x20, "view_sight": 0x40, "view_sound": 0x80,
@@ -5284,7 +5285,10 @@ class EnemyAttacks:
 class HitboxPlugin:
     """The plugin that makes the game draw its hitboxes: its file in Soulbrandt's mods folder, and its lines in the mod
     profile there (soulbrandt.me3, a TOML file). The player's own mods stay as they are. Soulbrandt only loads the
-    plugin once the player has allowed that very file in its Mods window: that is left to them, never done here."""
+    plugin once the player has allowed that very file in its Mods window: that is left to them, never done here.
+
+    Older versions of the app installed it under another name (OLD_NATIVE). The game must never load both, so
+    installing and removing take the old one away."""
 
     LOCKED = "Close the game first, then try again."
 
@@ -5295,16 +5299,21 @@ class HitboxPlugin:
         named = env.get("DES_MODS_PROFILE")
         self.profile = named if named and os.path.isfile(named) else os.path.join(self.mods, "soulbrandt.me3")
         self.dll = os.path.join(self.mods, *HITBOX_NATIVE.split("\\"))
+        self.old_dll = os.path.join(self.mods, *OLD_NATIVE.split("\\"))
 
     def state(self):
-        """"missing" (nothing to install in this copy of the app), "absent", "old" (another version of the plugin),
-        "new" (the player hasn't allowed it yet) or "allowed"."""
+        """"missing" (nothing to install in this copy of the app), "absent", "old" (another version of the plugin, or
+        its old name), "new" (the player hasn't allowed it yet) or "allowed"."""
         mine, there = file_sum(self.source), file_sum(self.dll)
         if not mine:
             return "missing"
-        if not there or not self.listed(self.read_profile()[1]):
+        profile = self.read_profile()[1]
+        old_file, old_line = os.path.exists(self.old_dll), self.listed(profile, self.old_dll)
+        if old_file and old_line:
+            return "old"
+        if not there or not self.listed(profile):
             return "absent"
-        if there != mine:
+        if there != mine or old_file or old_line:
             return "old"
         try:
             with open(self.allowed_list, encoding="utf-8", errors="replace") as f:
@@ -5334,23 +5343,62 @@ class HitboxPlugin:
             return None, {}
         return raw, self.parse(raw)
 
-    def is_ours(self, native):
+    def is_ours(self, native, dll=None):
+        """Whether an entry of the profile is the plugin (or the file given)."""
         path = str(native.get("path") or native.get("source") or "").replace("/", "\\")
         full = lambda p: os.path.normcase(os.path.normpath(os.path.join(os.path.dirname(self.profile),
                                                                         p.replace("\\", os.sep))))
-        return bool(path) and full(path) == os.path.normcase(os.path.normpath(self.dll))
+        return bool(path) and full(path) == os.path.normcase(os.path.normpath(dll or self.dll))
 
     @staticmethod
     def natives(profile):
         return [n for key in ("natives", "native") for n in profile.get(key) or [] if isinstance(n, dict)]
 
-    def listed(self, profile):
-        return any(self.is_ours(n) for n in self.natives(profile))
+    def listed(self, profile, dll=None):
+        return any(self.is_ours(n, dll) for n in self.natives(profile))
 
     def native_path(self):
         """The file as the profile names it: from its own folder, or in full when the profile is somewhere else."""
         beside = os.path.normcase(os.path.dirname(self.profile)) == os.path.normcase(self.mods)
         return HITBOX_NATIVE if beside else self.dll
+
+    def without(self, raw, dll):
+        """The profile without the lines of that file."""
+        profile = self.parse(raw)
+        for native in self.natives(profile):
+            if self.is_ours(native, dll):
+                lines = r"\s*\[\[natives?\]\]\s*?\n\s*path\s*=\s*'%s'[ \t]*(?=\r?\n|$)" % re.escape(str(native.get("path")))
+                raw = re.sub(lines.encode("utf-8"), b"", raw, count=1)
+        if self.natives(self.parse(raw)) != [n for n in self.natives(profile) if not self.is_ours(n, dll)]:
+            raise CheatError("Take the plugin out of Soulbrandt's mod profile yourself: %s" % self.profile)
+        return raw
+
+    def renamed(self, raw):
+        """The profile with the plugin's new name in place of the old one, on the same line."""
+        profile = self.parse(raw)
+        if self.listed(profile):
+            return self.without(raw, self.old_dll)
+        wanted = [dict(n, path=self.native_path()) if self.is_ours(n, self.old_dll) else n for n in self.natives(profile)]
+        for native in self.natives(profile):
+            if self.is_ours(native, self.old_dll):
+                line = r"(?m)^([ \t]*path[ \t]*=[ \t]*)'%s'" % re.escape(str(native.get("path")))
+                new = ("'%s'" % self.native_path()).encode("utf-8")
+                raw = re.sub(line.encode("utf-8"), lambda m: m.group(1) + new, raw, count=1)
+        if self.natives(self.parse(raw)) != wanted:
+            raise CheatError("Take hitboxes.dll out of Soulbrandt's mod profile yourself, then install the game mod "
+                             "again: %s" % self.profile)
+        return raw
+
+    @staticmethod
+    def delete(dll):
+        """The file, and its folders when nothing else is in them."""
+        if os.path.exists(dll):
+            os.remove(dll)
+            try:
+                os.rmdir(os.path.dirname(dll))
+                os.rmdir(os.path.dirname(os.path.dirname(dll)))
+            except OSError:                         # something else is in there
+                pass
 
     def lines(self, key="natives"):
         return "[[%s]]\npath = '%s'\n" % (key, self.native_path())
@@ -5388,6 +5436,8 @@ class HitboxPlugin:
         if raw is None:
             moved = self.mods_on()
             written = self.new_profile(moved)
+        elif self.listed(profile, self.old_dll):
+            written = self.renamed(raw)
         elif not self.listed(profile):
             key = "native" if "native" in profile else "natives"
             end = "\r\n" if b"\r\n" in raw else "\n"
@@ -5396,6 +5446,7 @@ class HitboxPlugin:
             if self.natives(after)[:-1] != self.natives(profile) or not self.listed(after):
                 raise CheatError("Soulbrandt's mod profile was left alone: add the plugin to it yourself.")
         try:
+            self.delete(self.old_dll)                   # first: the game holds it while it runs
             if file_sum(self.dll) != file_sum(self.source):
                 replace_file(self.dll, dll)
             if written is not None:
@@ -5408,27 +5459,22 @@ class HitboxPlugin:
         """Take the file and its lines away again. A profile that only exists for the plugin goes too, which gives the
         Mods window its own list back."""
         raw, profile = self.read_profile()
+        ours = [dll for dll in (self.dll, self.old_dll) if self.listed(profile, dll)]
+        left = raw
+        if self.old_dll in ours:                        # so that a profile made by an older version is known as well
+            profile = self.parse(self.renamed(raw))
+        if ours and profile in [self.parse(self.new_profile(mods)) for mods in (self.mods_on(), [])]:
+            left = None
+        else:
+            for dll in ours:
+                left = self.without(left, dll)
         try:
-            if raw is not None and self.listed(profile):
-                if profile in [self.parse(self.new_profile(mods)) for mods in (self.mods_on(), [])]:
-                    left = None
-                else:
-                    lines = r"\s*\[\[natives?\]\]\s*?\n\s*path\s*=\s*'%s'[ \t]*(?=\r?\n|$)" % re.escape(self.native_path())
-                    left = re.sub(lines.encode("utf-8"), b"", raw, count=1)
-                    if self.natives(self.parse(left)) != [n for n in self.natives(profile) if not self.is_ours(n)]:
-                        raise CheatError("Take the plugin out of Soulbrandt's mod profile yourself: %s" % self.profile)
-            if os.path.exists(self.dll):
-                os.remove(self.dll)                     # first: the game holds it while it runs
-                try:
-                    os.rmdir(os.path.dirname(self.dll))
-                    os.rmdir(os.path.dirname(os.path.dirname(self.dll)))
-                except OSError:                         # something else is in there
-                    pass
-            if raw is not None and self.listed(profile):
-                if left is None:
-                    os.remove(self.profile)
-                else:
-                    replace_file(self.profile, left)
+            for dll in (self.dll, self.old_dll):
+                self.delete(dll)                        # first: the game holds it while it runs
+            if left is None and raw is not None:
+                os.remove(self.profile)
+            elif left != raw:
+                replace_file(self.profile, left)
         except PermissionError:
             raise CheatError(self.LOCKED)
 
@@ -6354,11 +6400,13 @@ COLOURS = {"bg": "#0f0f0f", "card": "#1d1d1b", "panel": "#2e2e2b", "hi": "#44443
 
 
 # the box above the game mod's Install button
-MOD_INFO = (("What it is", "A small optional add-on that runs inside the game, through Soulbrandt's own Mods window."),
+MOD_INFO = (("What it is", "A small optional add-on that runs inside the game, through Soulbrandt's own Mods window. "
+                           "The game stays offline while it is on."),
             ("Debug tab", "Shows hitboxes, hurtboxes, map collision, navmesh, event triggers, enemy paths, sight and sounds, "
                           "and hides the map, objects, characters or effects."),
             ("Enemies tab", "Makes the locked-on enemy repeat an attack, or do the one you pick."),
-            ("Good to know", "Everything else works without it. Soulbrandt keeps the game offline while it is on."))
+            ("Turn it on", "After Install, start Soulbrandt and open Mods (F1). Under Plugins, choose demons_tools_classic.dll, "
+                           "then I trust it and Restart now. Soulbrandt asks again when an update changes the mod."))
 
 
 class PickList:
@@ -6962,8 +7010,7 @@ class Window:
                     "missing": "This copy of the app came without the game mod.",
                     "absent": "Not installed. Close the game, then press Install.",
                     "old": "A new version is ready. It installs itself once the game is closed.",
-                    "new": "%s Now start Soulbrandt, open Mods (F1), choose hitboxes.dll under Plugins, then I trust it "
-                           "and Restart now." % ("Updated." if self.hitbox_updated else "Installed."),
+                    "new": "%s Now turn it on in Soulbrandt, as described above." % ("Updated." if self.hitbox_updated else "Installed."),
                     "allowed": "Running in the game." if self.engine.hitboxes.running()
                                else "Installed and allowed. It starts with the game."}[state]
         except (CheatError, OSError) as e:

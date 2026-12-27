@@ -1,4 +1,4 @@
-/* An enemy's attacks: which ones it was seen doing, and making it do one of them again. Part of hitboxes.c.
+/* An enemy's attacks: which ones it was seen doing, and making it do one of them again. Part of demons_tools_classic.c.
  *
  * An enemy decides with "goals". When the goal of its script starts (Activate), or reacts to something (Interupt), it
  * lines up a few smaller goals: walk up to the player, attack 3000, attack 3001, step back. The game then carries them
