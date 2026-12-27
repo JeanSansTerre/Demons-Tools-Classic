@@ -13,7 +13,7 @@
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "16"
+#define HITBOX_VERSION "17"
 
 #include <math.h>
 #include <string.h>
@@ -1361,8 +1361,9 @@ static void find_enemies(des_plugin_ctx* ctx, vec player, int sight)
     }
 }
 
-/* A sound reaches a ball around it, even through walls. Only the disc at its own height is shown: higher or lower, it
- * reaches less far than that. */
+/* A sound reaches a ball around it, even through walls. The disc at its own height is filled. */
+#define SOUND_BALLS     6             /* the newest of a list have the ball: steps make a new one each */
+
 static void find_sounds(void)
 {
     const uint32_t man = follow(PP_AI_MAN);
@@ -1372,7 +1373,11 @@ static void find_sounds(void)
         for (uint32_t i = 0; i < n; i++) {
             const float r = rdf(sounds + i * SOUND_SIZE + 0x14);
             if (!(r > 0.0f && r < 1000.0f)) continue;
-            add_sector(rdv(sounds + i * SOUND_SIZE), (vec){1, 0, 0}, PI, r, 0);
+            const vec at = rdv(sounds + i * SOUND_SIZE);
+            add_sector(at, (vec){1, 0, 0}, PI, r, 0);
+            if (i + SOUND_BALLS < n) continue;
+            add_circle(at, (vec){r, 0, 0}, (vec){0, r, 0});
+            add_circle(at, (vec){0, 0, r}, (vec){0, r, 0});
         }
     }
 }
