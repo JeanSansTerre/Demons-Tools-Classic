@@ -1454,9 +1454,13 @@ static void find_hiders(des_plugin_ctx* ctx)
     s_hiders_ready = s_frame;
 }
 
-/* Whether the way from the eye to p goes through one of the characters: an upright cylinder around each. */
+/* Which character the way from the eye to p goes through, from 1 on: an upright cylinder around each. The furthest, when
+ * there are several; 0 when there is none. */
 static int behind_body(const hider_t* h, unsigned count, vec eye, vec p)
 {
+    const hider_t* const all = h;
+    int found = 0;
+    float furthest = -1.0f;
     const float dx = p.x - eye.x, dz = p.z - eye.z, a = dx * dx + dz * dz;
     for (; count; count--, h++) {
         const float cx = h->feet.x - eye.x, cz = h->feet.z - eye.z, side = dx * cz - dz * cx, r2 = h->r * h->r;
@@ -1479,9 +1483,10 @@ static int behind_body(const hider_t* h, unsigned count, vec eye, vec p)
         if (high > h->height) high = h->height;
         if (low > high) continue;
         const int band = (int)((low + high) * 0.5f / h->height * (float)BANDS);
-        if (h->seen[band < 0 ? 0 : band >= BANDS ? BANDS - 1 : band]) return 1;
+        if (h->seen[band < 0 ? 0 : band >= BANDS ? BANDS - 1 : band] && cx * cx + cz * cz > furthest)
+            furthest = cx * cx + cz * cz, found = (int)(h - all) + 1;
     }
-    return 0;
+    return found;
 }
 
 /* The player's body, when it can be read; else 0. */
@@ -1623,7 +1628,7 @@ typedef struct {
     unsigned points;
     vec point[SPLIT_POINTS];
     uint8_t first[SPLIT_POINTS];
-    uint8_t behind[SPLIT_POINTS];         /* the piece that ends here passes behind a character */
+    uint8_t behind[SPLIT_POINTS];         /* the character that the piece ending here passes behind, or 0 */
 } split_t;
 
 static void split_point(split_t* to, vec p, int first, int behind)
@@ -1665,10 +1670,19 @@ static void split_lines(split_t* to, const vec* point, const uint8_t* first, uns
     }
 }
 
-/* Each line's points become two vertices, one on each side of it. `behind`: only the pieces that are, or with 0 only the
- * others, or all of them when there is no list of them. */
+/* Where to draw a point that a character is in front of: on the same place of the screen, but right behind that character,
+ * so that its body hides it and a wall further back doesn't. */
+static vec bring_near(const hider_t* h, vec eye, vec p)
+{
+    const vec way = sub(p, eye), to = sub(h->feet, eye);
+    const float flat = sqrtf(way.x * way.x + way.z * way.z), stop = sqrtf(to.x * to.x + to.z * to.z) + h->r;
+    return flat > stop ? add(eye, mul(way, stop / flat)) : p;
+}
+
+/* Each line's points become two vertices, one on each side of it. `behind`: only the pieces with `want` there, or all of
+ * them when there is no list. `body`: the character these pieces are behind, or 0. */
 static void batch_lines(batch_t* b, const vec* p, const uint8_t* first, const uint8_t* behind, int want, unsigned points,
-                        vec eye, float half)
+                        const hider_t* body, vec eye, float half)
 {
     int drawing = 0;   /* the last pair of vertices is the point before this one */
     vec last[2] = {{0, 0, 0}, {0, 0, 0}};
@@ -1695,6 +1709,7 @@ static void batch_lines(batch_t* b, const vec* p, const uint8_t* first, const ui
             if (drawing) batch_vertex(b, last[0]), batch_vertex(b, last[1]);
         }
         last[0] = sub(p[i], side), last[1] = add(p[i], side);
+        if (body) last[0] = bring_near(body, eye, last[0]), last[1] = bring_near(body, eye, last[1]);
         batch_vertex(b, last[0]);
         batch_vertex(b, last[1]);
         if (here && drawing) {
@@ -1706,21 +1721,28 @@ static void batch_lines(batch_t* b, const vec* p, const uint8_t* first, const ui
     }
 }
 
-static void draw_points(batch_t* b, const vec* p, const uint8_t* first, unsigned points, unsigned frame, vec eye, float half)
+/* `hide`: characters hide what is behind them. */
+static void draw_points(batch_t* b, const vec* p, const uint8_t* first, unsigned points, unsigned frame, int hide, vec eye,
+                        float half)
 {
     static split_t split;   /* only the renderer's thread comes here */
-    if (!s_bodies_hide) {
-        batch_lines(b, p, first, 0, 0, points, eye, half);
+    if (!hide) {
+        batch_lines(b, p, first, 0, 0, points, 0, eye, half);
         send_batch(b);
         return;
     }
     s_eye = eye, s_eye_known = 1;
     split_lines(&split, p, first, points, frame, eye);
-    for (int behind = 0; behind < 2; behind++) {
-        set_depth(b->ctx, behind);
-        batch_lines(b, split.point, split.first, split.behind, behind, split.points, eye, half);
-        send_batch(b);
-    }
+    uint8_t used[HIDERS + 1] = {0};
+    for (unsigned i = 0; i < split.points; i++) used[split.behind[i]] = 1;
+    set_depth(b->ctx, 0);
+    batch_lines(b, split.point, split.first, split.behind, 0, split.points, 0, eye, half);
+    send_batch(b);
+    set_depth(b->ctx, 1);
+    for (int i = 1; i <= HIDERS; i++)
+        if (used[i])
+            batch_lines(b, split.point, split.first, split.behind, i, split.points, &s_hiders[frame].at[i - 1], eye, half);
+    send_batch(b);
 }
 
 /* Gets a batch ready for the mesh being drawn, and tells where the camera is. 0 when it can't be. */
@@ -1746,20 +1768,21 @@ static batch_t s_batch;                   /* only for the renderer's thread */
 static void draw_view(des_plugin_ctx* ctx, const view_t* from, uint32_t mesh, uint32_t view)
 {
     batch_t* const b = &s_batch;
+    const int hide = s_bodies_hide;   /* once: the game's thread may change it meanwhile */
     vec eye;
     float zoom;
     if (!open_batch(b, ctx, mesh, view, &eye, &zoom)) return;
-    if (s_bodies_hide && from->fills) set_depth(ctx, 0);   /* only lines are hidden by characters */
+    if (hide && from->fills) set_depth(ctx, 0);   /* only lines are hidden by characters */
     for (unsigned i = 0; i < from->fills && i < VIEW_FILLS; i++) {
         if (b->v + 3 > WIRE_VERTICES || b->n + 6 > WIRE_INDICES) send_batch(b);
         const fill_t* const f = &from->fill[i];
         const uint32_t c0 = shared_vertex(b, f->p[0]), c1 = shared_vertex(b, f->p[1]), c2 = shared_vertex(b, f->p[2]);
         batch_triangle(b, c0, c1, c2);
     }
-    if (s_bodies_hide) send_batch(b);   /* the lines have another state */
+    if (hide) send_batch(b);   /* the lines have another state */
     draw_points(b, from->point, from->first, from->points < VIEW_POINTS ? from->points : VIEW_POINTS,
-                (unsigned)(from - &s_views[0][0]) / VIEWS, eye, 1.6f / 1080.0f / zoom);
-    if (s_bodies_hide) restore_depth(ctx, view);
+                (unsigned)(from - &s_views[0][0]) / VIEWS, hide, eye, 1.6f / 1080.0f / zoom);
+    if (hide) restore_depth(ctx, view);
     s_carried++;
 }
 
@@ -1808,7 +1831,7 @@ static int draw_attack_lines(des_plugin_ctx* ctx, uint32_t mesh, uint32_t view)
     if (!open_batch(b, ctx, mesh, view, &eye, &zoom)) return 0;
     const unsigned points = mesh_lines(mesh, eye, zoom, point, first, VIEW_POINTS);
     if (!points) return 0;
-    draw_points(b, point, first, points, s_hiders_ready, eye, line_width(zoom));
+    draw_points(b, point, first, points, s_hiders_ready, 1, eye, line_width(zoom));
     restore_depth(ctx, view);
     return 1;
 }
