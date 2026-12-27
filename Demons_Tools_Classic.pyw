@@ -1837,7 +1837,8 @@ def arrived(mem, area):
 # Every menu page of the game waits for its variable in the menu system to become 1, and puts it back to 0 when it
 # closes. The people you talk to only set that variable (and what the page should show), so the app can do the same
 # from anywhere. The values are what the game's own functions leave behind: 0x00870408 (buy), 0x00876908 (repair),
-# 0x0087FCD0 (upgrade), 0x008BC790 / 0x008BC750 (spells / miracles), 0x00837410 / 0x00833330 (storage).
+# 0x0087FCD0 (upgrade), 0x008BC790 / 0x008BC750 (spells / miracles), 0x00837410 / 0x00833330 (storage),
+# 0x007DC7A0 (level up), 0x008B0A08 / 0x008B09D8 (memorize spells / miracles).
 
 MENU_STOCK = 0xB94              # in the menu system: first and last line of the shop's stock (ShopLineupParam)
 MENU_TITLE = 0xDF4              # ... three words for the page's title bar
@@ -1859,6 +1860,9 @@ PAGES = {
     "miracle": (46, (), (5009, 20005, 77)),
     "take": (26, (), None),
     "store": (49, (), None),
+    "level": (23, (), (5010, 14000, 77)),
+    "memorize_spell": (25, (), None),
+    "memorize_miracle": (45, (), None),
 }
 # (name, kind of page, stock lines or smith level). The stock is all that the person ever sells: the game adds the
 # later parts as you progress.
@@ -1882,6 +1886,9 @@ SERVICES = {                    # action: (name, kind of page, smith level)
     "repair_menu": ("Repair", "repair", None),
     "upgrade_boldwin": ("Upgrade weapons: Boldwin", "upgrade", 1),
     "upgrade_ed": ("Upgrade weapons: Ed", "upgrade", 2),       # 2: boss soul weapons too, 0: before he has the soul
+    "level_up": ("Level up", "level", None),
+    "memorize_spells": ("Memorize spells", "memorize_spell", None),
+    "memorize_miracles": ("Memorize miracles", "memorize_miracle", None),
 }
 
 
@@ -5517,6 +5524,9 @@ ACTIONS = (
     ("repair_menu", "Repair", "Shops", ""),
     ("upgrade_boldwin", "Upgrade: Boldwin", "Shops", ""),
     ("upgrade_ed", "Upgrade: Ed", "Shops", ""),
+    ("level_up", "Level up", "Shops", ""),
+    ("memorize_spells", "Memorize spells", "Shops", ""),
+    ("memorize_miracles", "Memorize miracles", "Shops", ""),
     ("speed", "Game speed", "Game", ""),
     ("speed_up", "Faster", "Game", ""),
     ("speed_down", "Slower", "Game", ""),
@@ -6795,7 +6805,7 @@ class Window:
     def build_shops(self, frame):
         tk, ttk = self.tk, self.ttk
         self.shop = tk.StringVar(value=self.engine.shop)
-        shops = ttk.LabelFrame(frame, text="SHOPS, SPELLS AND MIRACLES", padding=6)
+        shops = ttk.LabelFrame(frame, text="SHOPS AND TEACHERS", padding=6)
         shops.grid(row=0, column=0, columnspan=3, sticky="ew")
         self.shop_box = PickList(tk, ttk, shops, self.shop, height=len(SHOPS), width=40, scroll=False,
                                  on_pick=lambda: self.send("shop", self.shop.get()))
@@ -6804,14 +6814,16 @@ class Window:
         self.shop_box.box.bind("<Double-Button-1>", lambda e: self.send("action", ("open_shop",)))
         self.action_button(shops, "open_shop", width=24, text="Open").grid(row=1, column=0, sticky="w", pady=(6, 0))
         for row, (title, actions) in enumerate((("STORAGE", ("take_items", "store_items")),
-                                                ("BLACKSMITH", ("repair_menu", "upgrade_boldwin", "upgrade_ed"))), 1):
+                                                ("BLACKSMITH", ("repair_menu", "upgrade_boldwin", "upgrade_ed")),
+                                                ("LEVEL UP, SPELLS AND MIRACLES", ("level_up", "memorize_spells",
+                                                                                   "memorize_miracles"))), 1):
             box = ttk.LabelFrame(frame, text=title, padding=6)
             box.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(10, 0))
             for action in actions:
                 self.action_button(box, action, width=17).pack(side="left", padx=(0, 6))
         ttk.Label(frame, text="Opens the game's own menu, wherever you are. Close it with the controller, as usual.\n"
                               "Everything a merchant ever sells is there from the start.",
-                  foreground="#8a8a8a", justify="left").grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
+                  foreground="#8a8a8a", justify="left").grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
     def build_utility(self, frame):
         tk, ttk = self.tk, self.ttk

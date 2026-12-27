@@ -53,7 +53,8 @@ below).
 materials; learn spells and miracles. Search across all categories.
 
 **Shops**: open any merchant's shop (with everything they ever sell), learn spells and miracles, take items out of
-storage or put them in, repair, and upgrade weapons with Boldwin or Ed, from anywhere. These are the game's own menus:
+storage or put them in, repair, upgrade weapons with Boldwin or Ed, level up, and memorize spells and miracles, from
+anywhere. These are the game's own menus:
 you pay as usual, and close them with the controller.
 
 **Utility**: no clip (fly with the controller: left stick moves, right stick up and down), spell and miracle
