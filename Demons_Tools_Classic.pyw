@@ -1816,6 +1816,11 @@ def warp_to_spot(mem, require_offline, spot):
     return player
 
 
+def playing_cutscene(mem):
+    remo = mem.words(REMO_MAN, 1)[0]
+    return pointer_ok(remo) and any(mem.words(remo + at, 1)[0] for at in REMO_SLOTS)
+
+
 def arrived(mem, area):
     """In that map, nothing loading, no cutscene."""
     try:
@@ -1823,10 +1828,96 @@ def arrived(mem, area):
             return False
         if mem.words(game_manager(mem) + NEXT_AREA, 1)[0] != 0xFFFFFFFF:
             return False
-        remo = mem.words(REMO_MAN, 1)[0]
-        return not (pointer_ok(remo) and any(mem.words(remo + at, 1)[0] for at in REMO_SLOTS))
+        return not playing_cutscene(mem)
     except (CheatError, OSError):
         return False
+
+
+# ---------------------------------------------------------------- shops, storage and the blacksmith
+# Every menu page of the game waits for its variable in the menu system to become 1, and puts it back to 0 when it
+# closes. The people you talk to only set that variable (and what the page should show), so the app can do the same
+# from anywhere. The values are what the game's own functions leave behind: 0x00870408 (buy), 0x00876908 (repair),
+# 0x0087FCD0 (upgrade), 0x008BC790 / 0x008BC750 (spells / miracles), 0x00837410 / 0x00833330 (storage).
+
+MENU_STOCK = 0xB94              # in the menu system: first and last line of the shop's stock (ShopLineupParam)
+MENU_TITLE = 0xDF4              # ... three words for the page's title bar
+MENU_TITLED = 0xE00             # ... byte: show that title bar
+MENU_CLOSE = 0x88               # variable: "close the open page now"
+SMITH_LEVEL = 0xB4              # saved character, 2 bytes: which upgrades the smith does (set at each talk)
+# What the game itself looks at to know that some page is open (0x00720F80): any of these variables set.
+# CHOICE_PAGE only counts when it is 1 or 2.
+OPEN_PAGES = (2, 3, 5, 8, 11, 12, 13, 17, 18, 23, 24, 25, 26, 27, 31, 32, 33, 35, 36, 40, 45, 46, 47, 49, 51, 53, 56,
+              125, 170)
+CHOICE_PAGE = 9
+
+# kind of page: (its variable, other variables to set, title words)
+PAGES = {
+    "buy": (11, (), (5006, 20001, 77)),
+    "repair": (12, (), (5005, 20002, 77)),
+    "upgrade": (13, (), (5005, 20003, 77)),
+    "spell": (24, (58, 62), (5007, 20006, 77)),
+    "miracle": (46, (), (5009, 20005, 77)),
+    "take": (26, (), None),
+    "store": (49, (), None),
+}
+# (name, kind of page, stock lines or smith level). The stock is all that the person ever sells: the game adds the
+# later parts as you progress.
+SHOPS = (
+    ("Dregling Merchant (Boletaria)", "buy", (1000, 1199)),
+    ("Filthy Man (Stonefang)", "buy", (5000, 5099)),
+    ("Once Royal Mistress (Latria)", "buy", (2000, 2099)),
+    ("Graverobber Blige (Shrine of Storms)", "buy", (3000, 3049)),
+    ("Filthy Woman (Valley of Defilement)", "buy", (4000, 4099)),
+    ("Patches, the Hyena", "buy", (6000, 6299)),
+    ("Blacksmith Boldwin", "buy", (9000, 9099)),
+    ("Spells: Freke's Apprentice", "spell", (7000, 7049)),
+    ("Spells: Sage Freke", "spell", (7050, 7099)),
+    ("Spells: Yuria, the Witch", "spell", (7100, 7149)),
+    ("Miracles: Disciple of God", "miracle", (8000, 8049)),
+    ("Miracles: Saint Urbain", "miracle", (8050, 8099)),
+)
+SERVICES = {                    # action: (name, kind of page, smith level)
+    "take_items": ("Storage: take items", "take", None),
+    "store_items": ("Storage: put items in", "store", None),
+    "repair_menu": ("Repair", "repair", None),
+    "upgrade_boldwin": ("Upgrade weapons: Boldwin", "upgrade", 1),
+    "upgrade_ed": ("Upgrade weapons: Ed", "upgrade", 2),       # 2: boss soul weapons too, 0: before he has the soul
+}
+
+
+def saved_shop():
+    name = load_settings().get("shop")
+    return name if name in [s[0] for s in SHOPS] else SHOPS[0][0]
+
+
+def open_page(mem, require_offline, name, kind, what):
+    """Open one of the game's menu pages, as talking to the person who has it does."""
+    _, person, _ = ready_character(mem, require_offline)
+    if playing_cutscene(mem):
+        raise CheatError("a cutscene is playing: try again after it")
+    menu = mem.words(MENU, 1)[0]
+    if not pointer_ok(menu):
+        raise CheatError("game not ready")
+    var = lambda n: menu + MENU_VAR + 4 * n
+    values = mem.words(var(0), max(OPEN_PAGES) + 1)
+    if any(values[n] for n in OPEN_PAGES) or values[CHOICE_PAGE] in (1, 2):
+        raise CheatError("a menu or message is already open in the game: close it first")
+    page, others, title = PAGES[kind]
+    if kind == "upgrade":
+        level = mem.words(person + SMITH_LEVEL, 1)[0]
+        mem.poke(person + SMITH_LEVEL, what << 16 | level & 0xFFFF)
+    elif what:
+        mem.poke(menu + MENU_STOCK, what[0])
+        mem.poke(menu + MENU_STOCK + 4, what[1])
+    if title:
+        for i, word in enumerate(title):
+            mem.poke(menu + MENU_TITLE + 4 * i, word)
+        mem.poke_byte(menu + MENU_TITLED, 1)
+    mem.poke(var(MENU_CLOSE), 0)            # a request left over would close the page at once
+    for n in others:
+        mem.poke(var(n), 1)
+    mem.poke(var(page), 1)                  # last: this opens it
+    return "%s: open in the game" % name
 
 
 # ---------------------------------------------------------------- event flags (read only)
@@ -5412,6 +5503,12 @@ ACTIONS = (
     ("save_pos", "Save position", "Player", ""),
     ("load_pos", "Load position", "Player", ""),
     ("warp", "Warp", "Travel", ""),
+    ("open_shop", "Open the chosen shop", "Shops", ""),
+    ("take_items", "Take items out", "Shops", ""),
+    ("store_items", "Put items in", "Shops", ""),
+    ("repair_menu", "Repair", "Shops", ""),
+    ("upgrade_boldwin", "Upgrade: Boldwin", "Shops", ""),
+    ("upgrade_ed", "Upgrade: Ed", "Shops", ""),
     ("speed", "Game speed", "Game", ""),
     ("speed_up", "Faster", "Game", ""),
     ("speed_down", "Slower", "Game", ""),
@@ -5428,11 +5525,12 @@ ACTIONS = (
     ("skip_tutorial", "Skip tutorial", "Game", ""),
     ("new_items", "Spawn weapon at start", "Game", ""),
 )
-TABS = ("Player", "Enemies", "Travel", "Items", "Utility", "Views", "Game", "Hotkeys")
+TABS = ("Player", "Enemies", "Travel", "Items", "Shops", "Utility", "Views", "Game", "Hotkeys")
 KEY_PAGES = TABS[:1] + ("Wear, status",) + TABS[1:]      # the rest of the Player tab, so that no page is too long
 IN_LEVEL_ONLY = ("repair_right", "break_right", "repair_left", "break_left", "hp_low", "hp_full", "save_pos", "load_pos", "to_title",
                   "body_form", "skip_tutorial",
-                  "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill")   # else: nothing happens
+                  "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill",
+                  "open_shop") + tuple(SERVICES)   # else: nothing happens
 CHECKS = ("speed", "freeze", "no_damage", "no_death", "stamina", "mp", "no_roll", "no_wear", "no_poison", "no_plague", "no_bleed",
           "all_damage", "all_death", "ai_off", "one_hit", "new_ng", "new_items", "inf_items", "noclip", "start_pbwt", "start_pwwt", "tgt_freeze", "atk_repeat") + tuple(HITBOX_FLAGS)
 
@@ -5494,6 +5592,7 @@ class Engine:
         self.tendency, self.tendency_done = None, 0
         self.spots, self.spots_changed = load_spots(), 0
         self.destination = saved_destination(self.spots)
+        self.shop = saved_shop()
         self.pending = None      # a warp to a spot still under way
         self.hitboxes = HitboxView()
         self.attacks = EnemyAttacks(self.hitboxes)
@@ -5651,10 +5750,14 @@ class Engine:
                 "skip_tutorial": lambda: skip_tutorial(self.mem, self.require_offline),
                 "all_pbwt": lambda: self.set_all("Pure Black"),
                 "all_pwwt": lambda: self.set_all("Pure White"),
-                "warp": self.go,
+                "warp": self.go, "open_shop": self.open_shop,
+                **{a: lambda s=s: open_page(self.mem, self.require_offline, *s) for a, s in SERVICES.items()},
                 "tgt_kill": self.target.kill, "atk_repeat": self.attacks.toggle, "atk_next": self.attacks.next,
                 "phalanx_door": lambda: self.level_event("phalanx_door"),
                 "idol_priest": lambda: self.level_event("idol_priest")}[name]()
+
+    def open_shop(self):
+        return open_page(self.mem, self.require_offline, *next(s for s in SHOPS if s[0] == self.shop))
 
     def go(self):
         """The Warp button: to a place in the list, or to one of your spots."""
@@ -5803,6 +5906,8 @@ class Engine:
             elif command == "destination":
                 if argument in WARP or argument[len(SPOT):] in self.spots:
                     self.destination = argument
+            elif command == "shop":
+                self.shop = argument
             elif command in ("save_spot", "delete_spot"):
                 self.edit_spot(command, argument)
             elif command == "capture":
@@ -6336,6 +6441,7 @@ class Window:
         self.build_enemies(self.tabs["Enemies"])
         self.build_travel(self.tabs["Travel"])
         self.build_items(self.tabs["Items"])
+        self.build_shops(self.tabs["Shops"])
         self.build_utility(self.tabs["Utility"])
         self.build_views(self.tabs["Views"])
         self.build_game(self.tabs["Game"])
@@ -6675,6 +6781,27 @@ class Window:
         ttk.Label(frame, text="Offline only. Back up your save first.",
                   foreground="#8a8a8a").grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
         self.weapon_chosen()
+
+    def build_shops(self, frame):
+        tk, ttk = self.tk, self.ttk
+        self.shop = tk.StringVar(value=self.engine.shop)
+        shops = ttk.LabelFrame(frame, text="SHOPS, SPELLS AND MIRACLES", padding=6)
+        shops.grid(row=0, column=0, columnspan=3, sticky="ew")
+        self.shop_box = PickList(tk, ttk, shops, self.shop, height=len(SHOPS), width=40, scroll=False,
+                                 on_pick=lambda: self.send("shop", self.shop.get()))
+        self.shop_box.frame.grid(row=0, column=0, sticky="w")
+        self.shop_box.configure(values=[name for name, _, _ in SHOPS])
+        self.shop_box.box.bind("<Double-Button-1>", lambda e: self.send("action", ("open_shop",)))
+        self.action_button(shops, "open_shop", width=24, text="Open").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        for row, (title, actions) in enumerate((("STORAGE", ("take_items", "store_items")),
+                                                ("BLACKSMITH", ("repair_menu", "upgrade_boldwin", "upgrade_ed"))), 1):
+            box = ttk.LabelFrame(frame, text=title, padding=6)
+            box.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+            for action in actions:
+                self.action_button(box, action, width=17).pack(side="left", padx=(0, 6))
+        ttk.Label(frame, text="Opens the game's own menu, wherever you are. Close it with the controller, as usual.\n"
+                              "Everything a merchant ever sells is there from the start.",
+                  foreground="#8a8a8a", justify="left").grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
     def build_utility(self, frame):
         tk, ttk = self.tk, self.ttk
@@ -7456,6 +7583,9 @@ class Window:
         if self.shown_destination != engine.destination:     # not while your pick is still queued
             self.shown_destination = engine.destination
             self.destination.set(engine.destination)
+        if self.settings.get("shop") != engine.shop:
+            self.settings["shop"] = engine.shop
+            save_settings(self.settings)
         if self.settings.get("warp") != engine.destination:
             self.settings["warp"] = engine.destination
             save_settings(self.settings)
