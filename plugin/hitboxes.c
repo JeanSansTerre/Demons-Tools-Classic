@@ -13,7 +13,7 @@
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "18"
+#define HITBOX_VERSION "19"
 
 #include <math.h>
 #include <string.h>
@@ -159,6 +159,7 @@
 #define SHOW_AREAS      0x1000u
 #define SHOW_HURTBOXES  0x2000u
 #define BODIES_HIDE     0x4000u       /* with SEE_THROUGH: lines show through walls, but not through characters */
+#define IN_3D           0x8000u       /* enemy sight and sounds: not only flat on the ground */
 #define ANY_VIEW        (SHOW_HURTBOXES | SHOW_NAVMESH | SHOW_PATHS | SHOW_SIGHT | SHOW_SOUND | SHOW_AREAS)
 
 static const des_plugin_api* s_api;
@@ -1342,7 +1343,7 @@ static void add_sight(des_plugin_ctx* ctx, uint32_t ai, uint32_t movement, uint3
     const float radii = rdf(body + BODY_RADIUS) + rdf(player + BODY_RADIUS);
     const vec at = rdv(body + BODY_POSITION);
     const vec apart = sub(rdv(player + BODY_POSITION), at);
-    const int detail = dot(apart, apart) < SIGHT_DETAIL * SIGHT_DETAIL;
+    const int detail = (s_wanted & IN_3D) && dot(apart, apart) < SIGHT_DETAIL * SIGHT_DETAIL;
     vec front = {-rdf(movement + 0x58), 0, -rdf(movement + 0x78)};
     const float length = sqrtf(dot(front, front));
     if (!(radii >= 0.0f && radii < 100.0f) || !(length > 0.01f)) return;
@@ -1455,6 +1456,7 @@ static void find_sounds(void)
             }
             ball[balls].at = at, ball[balls++].r = r;
             add_sector(at, (vec){1, 0, 0}, PI, r, 0);
+            if (!(s_wanted & IN_3D)) continue;
             add_circle(at, (vec){r, 0, 0}, (vec){0, r, 0});
             add_circle(at, (vec){0, 0, r}, (vec){0, r, 0});
             s_view += VIEW_SOUND_ROUND - VIEW_SOUND;
