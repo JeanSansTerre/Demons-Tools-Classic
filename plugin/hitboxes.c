@@ -13,7 +13,7 @@
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "11"
+#define HITBOX_VERSION "12"
 
 #include <math.h>
 #include <string.h>
@@ -154,7 +154,7 @@
 
 static const des_plugin_api* s_api;
 static uint32_t s_wanted;
-static unsigned s_most_lines[6];          /* of each view, for the log */
+static unsigned s_most_lines[8];          /* of each view, for the log */
 static des_game_fn s_cameras, s_submit;   /* the hooked functions' own code */
 static des_game_fn s_draw_attack, s_draw_body, s_send_camera, s_cmd_begin, s_cmd_end;
 static uint32_t s_cams;                   /* this frame's cameras; 0 outside the world (menus, loading) */
@@ -640,7 +640,7 @@ static void draw_strips(des_plugin_ctx* ctx, uint32_t view, uint32_t vertices, u
 #define PP_AI_MAN       0x01B49BD8u
 #define AI_LIST         0x38u         /* begin, end */
 #define AI_CHR          0x10u
-#define AI_PARAMS       0x38u         /* the sight's distance at +0x20, half angles in degrees at +0x24 and +0x28 */
+#define AI_PARAMS       0x38u         /* how far it sees at +0x20, to each side at +0x28 (degrees), all around at +0x38 */
 #define AI_PATH         0x3Cu         /* -> +4: the path */
 #define PATH_LEGS       0x10u
 #define LEG_SIZE        0x50u
@@ -652,6 +652,8 @@ static void draw_strips(des_plugin_ctx* ctx, uint32_t view, uint32_t vertices, u
 #define AI_SOUNDS       0x60u         /* three lists, 0x30 apart: begin at +4, end at +8 */
 #define SOUND_SIZE      0x30u
 #define CHR_HP          0x3C4u
+#define CHR_EFFECTS     0x304u        /* -> +4: the first; +0x10 its state (0, 1: off), +0x1C its row, +0x20 the next */
+#define EFFECT_SIGHT_CUT 0xF4u
 
 #define PP_AREAS        0x01B42A80u   /* -> -> +0x14: the head of a sorted tree, +0x18: how many */
 #define NODE_AREA       0x10u
@@ -659,20 +661,22 @@ static void draw_strips(des_plugin_ctx* ctx, uint32_t view, uint32_t vertices, u
 
 #define SHOW_SWITCHES   0x019D9C60u   /* a byte each: map, objects, characters, effects; 1: shown */
 
-enum { VIEW_NAVMESH, VIEW_NAVMESH_FILL, VIEW_AREAS, VIEW_PATHS, VIEW_SIGHT, VIEW_SOUND, VIEWS };
+/* A view's fill comes right after its lines. */
+enum { VIEW_NAVMESH, VIEW_NAVMESH_FILL, VIEW_AREAS, VIEW_PATHS, VIEW_SIGHT, VIEW_SIGHT_FILL, VIEW_SOUND, VIEW_SOUND_FILL, VIEWS };
 static const float s_view_rgb[VIEWS][3] = {
-    {0.1f, 0.9f, 0.9f}, {0.1f, 0.6f, 0.9f}, {1.0f, 1.0f, 1.0f}, {0.3f, 1.0f, 0.2f}, {1.0f, 0.3f, 0.9f}, {1.0f, 0.55f, 0.1f}};
+    {0.1f, 0.9f, 0.9f}, {0.1f, 0.6f, 0.9f}, {1.0f, 1.0f, 1.0f}, {0.3f, 1.0f, 0.2f}, {1.0f, 0.3f, 0.9f}, {1.0f, 0.3f, 0.9f},
+    {1.0f, 0.55f, 0.1f}, {1.0f, 0.55f, 0.1f}};
+/* How solid each is. Lines and fills must stay further apart than all the steps below together. */
+static const float s_view_alpha[VIEWS] = {0.80f, 0.25f, 0.80f, 0.80f, 0.80f, 0.12f, 0.80f, 0.16f};
 
 #define NAV_NEAR        12.0f         /* metres around the player */
 #define NAV_HEIGHT      5.0f          /* and above or below */
 #define AREAS_NEAR      40.0f
 #define ENEMIES_NEAR    60.0f
 #define VIEW_LINES      6000u         /* the most for one view */
-#define VIEW_FILLS      2000u
+#define VIEW_FILLS      4000u
 #define FRAMES          4u            /* the renderer is at most this far behind the game's thread */
-#define LINE_ALPHA      0.80f         /* a carrier's alpha: this, and a step for each view and frame */
-#define FILL_ALPHA      0.25f
-#define ALPHA_STEP      0.0005f       /* too small to see */
+#define ALPHA_STEP      0.0005f       /* a carrier's alpha: its view's, and a step for each view and frame, too small to see */
 #define PI              3.14159265f
 
 typedef struct { vec a, b; } line_t;
@@ -722,6 +726,29 @@ static void add_sphere(vec at, float r)
     add_circle(at, x, z);
     add_circle(at, x, y);
     add_circle(at, z, y);
+}
+
+#define FLOOR_LIFT      0.3f          /* flat shapes lie this far above the feet, for the floor not to hide them */
+
+/* Part of a flat disc, filled: `half` radians to each side of `front`. The fill goes to the view after this one. */
+static void add_sector(vec at, vec front, float half, float r)
+{
+    const int whole = half > PI - 0.01f;
+    const vec right = {front.z, 0, -front.x};
+    at.y += FLOOR_LIFT;
+    vec was = at;
+    for (int i = 0; i <= 32; i++) {
+        const float a = (whole ? PI : half) * ((float)i / 16.0f - 1.0f);
+        const vec p = add(at, add(mul(front, r * cosf(a)), mul(right, r * sinf(a))));
+        if (i || !whole) add_line(was, p);
+        if (i) {
+            s_view++;
+            add_fill(at, was, p);
+            s_view--;
+        }
+        was = p;
+    }
+    if (!whole) add_line(was, at);
 }
 
 /* A list's begin and count, from its begin and end pointers; 0 when it is empty or doesn't look like one. */
@@ -946,34 +973,48 @@ static void add_path(uint32_t ai)
     }
 }
 
-static void add_sight(uint32_t ai, uint32_t movement, uint32_t body)
+/* How well enemies see the player: 1, or less with an effect against it (the strongest counts, in percent). */
+static float seen_by(uint32_t player)
+{
+    float cut = 0.0f;
+    uint32_t at = follow(follow(player + CHR_EFFECTS) + 4);
+    for (int i = 0; i < 128 && readable(at, 0x24); i++, at = rd(at + 0x20)) {
+        const uint32_t state = rd(at + 0x10), row = rd(at + 0x1C);
+        if (state < 2 || !readable(row, EFFECT_SIGHT_CUT + 4)) continue;
+        const uint32_t kind = rd(row + 4) >> 24;
+        if (kind == 7 || kind == 0x35) continue;   /* these don't hide from ordinary enemies */
+        const int32_t whole = (int32_t)rd(row + EFFECT_SIGHT_CUT);
+        const float value = whole > 100 ? 100.0f : (float)whole;
+        if (value > cut) cut = value;
+    }
+    return 1.0f - cut / 100.0f;
+}
+
+/* Where the enemy would see the player, as the game checks it (0x6D0DE8): feet to feet, within an angle to each side,
+ * and all around when very near. It also has a limit up and down, and walls block it: neither is shown. The game's own
+ * leftover drawing is only five lines from the feet, half of them under the floor. */
+static void add_sight(uint32_t ai, uint32_t movement, uint32_t body, float player_radius, float scale)
 {
     const uint32_t params = rd(ai + AI_PARAMS);
-    if (!readable(params, 0x2C) || !readable(movement, 0x7C)) return;
-    const float up = rdf(params + 0x24) * PI / 180.0f, side = rdf(params + 0x28) * PI / 180.0f;
-    const float length = rdf(params + 0x20) + rdf(body + BODY_RADIUS);
-    if (!(length > 0.0f && length < 1000.0f && fabsf(up) < 7.0f && fabsf(side) < 7.0f)) return;
+    if (!readable(params, 0x3C) || !readable(movement, 0x7C)) return;
+    const float side = rdf(params + 0x28) * PI / 180.0f, sees = rdf(params + 0x20) * scale, touch = rdf(params + 0x38);
+    const float radii = rdf(body + BODY_RADIUS) + player_radius;
     const vec at = rdv(body + BODY_POSITION);
-    const vec front = {-rdf(movement + 0x58), -rdf(movement + 0x68), -rdf(movement + 0x78)};
-    const vec right = {front.z, 0, -front.x};
-    vec was[2] = {at, at};
-    add_line(at, add(at, mul(front, length)));
-    for (int i = 0; i <= 8; i++) {   /* the far edge as an arc: with wide angles, straight lines would cross the enemy */
-        const float h = side * ((float)i / 4.0f - 1.0f);
-        for (int k = 0; k < 2; k++) {
-            vec p = add(mul(front, cosf(up) * cosf(h)), mul(right, cosf(up) * sinf(h)));
-            p.y += k ? sinf(up) : -sinf(up);
-            p = add(at, mul(p, length));
-            if (i) add_line(was[k], p);
-            if (i == 0 || i == 8) add_line(at, p);
-            was[k] = p;
-        }
-        if (i == 0 || i == 8) add_line(was[0], was[1]);
+    vec front = {-rdf(movement + 0x58), 0, -rdf(movement + 0x78)};
+    const float length = sqrtf(dot(front, front));
+    if (!(radii >= 0.0f && radii < 100.0f) || !(length > 0.01f)) return;
+    front = mul(front, 1.0f / length);
+    if (sees > 0.0f && sees < 1000.0f && side > 0.0f && side < 7.0f) add_sector(at, front, side, sees + radii);
+    if (touch > 0.0f && touch < 1000.0f) {
+        const float r = touch + radii;
+        add_circle(add(at, (vec){0, FLOOR_LIFT, 0}), (vec){r, 0, 0}, (vec){0, 0, r});
     }
 }
 
 static void find_enemies(vec player, int sight)
 {
+    const uint32_t you = rd(rd(PP_CHR_MAN) + CM_PLAYER);   /* checked by draw_views */
+    const float radius = rdf(body_of(you) + BODY_RADIUS), scale = sight ? seen_by(you) : 1.0f;
     uint32_t ais = 0;
     const uint32_t n = list_of(follow(PP_AI_MAN) + AI_LIST, 4, MAX_CHRS, &ais);
     for (uint32_t i = 0; i < n; i++) {
@@ -983,11 +1024,12 @@ static void find_enemies(vec player, int sight)
         if (!readable(body, BODY_SIZE) || !readable(chr + CHR_HP, 4) || (int32_t)rd(chr + CHR_HP) <= 0) continue;
         const vec away = sub(rdv(body + BODY_POSITION), player);
         if (!(dot(away, away) < ENEMIES_NEAR * ENEMIES_NEAR)) continue;
-        if (sight) add_sight(ai, rd(chr + CHR_PHYSICS), body);
+        if (sight) add_sight(ai, rd(chr + CHR_PHYSICS), body, radius, scale);
         else add_path(ai);
     }
 }
 
+/* The game measures them flat, so each is a disc and not a sphere. */
 static void find_sounds(void)
 {
     const uint32_t man = follow(PP_AI_MAN);
@@ -996,14 +1038,15 @@ static void find_sounds(void)
         const uint32_t n = list_of(man + AI_SOUNDS + k * 0x30 + 4, SOUND_SIZE, 256, &sounds);
         for (uint32_t i = 0; i < n; i++) {
             const float r = rdf(sounds + i * SOUND_SIZE + 0x14);
-            if (r > 0.0f && r < 1000.0f) add_sphere(rdv(sounds + i * SOUND_SIZE), r);
+            if (!(r > 0.0f && r < 1000.0f)) continue;
+            add_sector(rdv(sounds + i * SOUND_SIZE), (vec){1, 0, 0}, PI, r);
         }
     }
 }
 
 static float carrier_alpha(unsigned frame, unsigned view)
 {
-    return (view == VIEW_NAVMESH_FILL ? FILL_ALPHA : LINE_ALPHA) + (float)(frame * VIEWS + view) * ALPHA_STEP;
+    return s_view_alpha[view] + (float)(frame * VIEWS + view) * ALPHA_STEP;
 }
 
 /* The view a shape carries, by its alpha; 0 for the hitboxes. */
