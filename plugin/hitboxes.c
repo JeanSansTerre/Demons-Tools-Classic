@@ -8,12 +8,11 @@
  * The developers saw wireframes, made of lines, and Soulbrandt can't draw those. So each line is turned into a thin
  * strip of triangles, always facing the camera and as wide on the screen near as far.
  *
- * Nothing shows at first. F6 shows or hides the characters' shapes, F7 the attacks'. F8 switches between wireframe and
- * filled shapes. F5 switches between shapes hidden by what is in front of them, a character's own body included, and
- * shapes seen through everything. */
+ * What to show is chosen in Demon's Tools Classic: the app and this plugin share a small piece of memory (SHARED_NAME).
+ * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "8"
+#define HITBOX_VERSION "9"
 
 #include <math.h>
 #include <string.h>
@@ -703,33 +702,49 @@ static void submit(des_plugin_ctx* ctx)
     s_submit(ctx);
 }
 
-#ifdef _WIN32
-/* One press of the key, while the game's window has the focus, turns *show on or off. */
-static void toggle(int key, int* held, int* show, const char* what, const char* on, const char* off)
+/* The memory shared with the app, zeros at first. The app writes the first word, the plugin the second. */
+#define SHARED_NAME     "Local\\DemonsToolsClassicHitboxes"
+#define SHARED_SIZE     4096
+#define SHOW_CHARACTERS 1u
+#define SHOW_ATTACKS    2u
+#define SHOW_FILLED     4u
+#define SEE_THROUGH     8u
+
+typedef struct {
+    uint32_t wanted;                      /* the four above */
+    uint32_t alive;                       /* Windows' clock (GetTickCount), once a frame: the plugin runs */
+} shared_t;
+
+static volatile shared_t* s_shared;
+
+static int open_shared(void)
 {
-    const int down = (GetAsyncKeyState(key) & 0x8000) != 0;
-    if (down && !*held) {
-        DWORD pid = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-        if (pid == GetCurrentProcessId()) {
-            *show = !*show;
-            s_api->log("hitboxes", "%s: %s", what, *show ? on : off);
-        }
-    }
-    *held = down;
-}
+#ifdef _WIN32
+    /* Kept until the game closes. */
+    const HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, SHARED_SIZE, SHARED_NAME);
+    s_shared = map ? (volatile shared_t*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, SHARED_SIZE) : 0;
 #endif
+    return s_shared != 0;
+}
 
 static void every_frame(void* user)
 {
+    static uint32_t was;
     (void)user;
+    if (!s_shared) return;
 #ifdef _WIN32
-    static int held_characters, held_attacks, held_filled, held_through;
-    toggle(VK_F6, &held_characters, &s_show_characters, "characters", "shown", "hidden");
-    toggle(VK_F7, &held_attacks, &s_show_attacks, "attacks", "shown", "hidden");
-    toggle(VK_F8, &held_filled, &s_show_filled, "shapes", "filled", "wireframe");
-    toggle(VK_F5, &held_through, &s_see_through, "behind things", "seen through", "hidden");
+    s_shared->alive = GetTickCount();
 #endif
+    const uint32_t wanted = s_shared->wanted;
+    if (wanted == was) return;
+    was = wanted;
+    s_show_characters = (wanted & SHOW_CHARACTERS) != 0;
+    s_show_attacks = (wanted & SHOW_ATTACKS) != 0;
+    s_show_filled = (wanted & SHOW_FILLED) != 0;
+    s_see_through = (wanted & SEE_THROUGH) != 0;
+    s_api->log("hitboxes", "characters %s, attacks %s, %s, %s", s_show_characters ? "shown" : "hidden",
+               s_show_attacks ? "shown" : "hidden", s_show_filled ? "filled" : "wireframe",
+               s_see_through ? "seen through walls" : "hidden by walls");
 }
 
 EXPORT int des_plugin_init(const des_plugin_api* api)
@@ -763,7 +778,7 @@ EXPORT int des_plugin_init(const des_plugin_api* api)
     else
         api->log("hitboxes", "no wireframe: the shapes will be filled");
     api->on_frame(every_frame, 0);
-    api->log("hitboxes", "version " HITBOX_VERSION " ready: F6 shows the characters, F7 the attacks, F8 wireframe or "
-                         "filled, F5 seen through or not");
+    api->log("hitboxes", open_shared() ? "version " HITBOX_VERSION " ready: Demon's Tools Classic chooses what it shows"
+                                       : "version " HITBOX_VERSION ": the app can't reach it, so nothing will show");
     return 0;
 }
