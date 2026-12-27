@@ -4814,7 +4814,10 @@ def start_game(path, popen=subprocess.Popen, debug_menu=False):
 HITBOX_DLL = os.path.join(BUNDLE_DIR, "plugin", "hitboxes.dll")       # the one that comes with this version
 HITBOX_NATIVE = "plugins\\hitboxes\\hitboxes.dll"                     # where it goes in Soulbrandt's mods folder
 HITBOX_SHARED = "Local\\DemonsToolsClassicHitboxes"      # memory shared with the plugin (see plugin/hitboxes.c)
-HITBOX_FLAGS = {"hit_chars": 1, "hit_attacks": 2, "hit_filled": 4, "hit_through": 8}
+HITBOX_FLAGS = {"hit_chars": 1, "hit_attacks": 2, "hit_filled": 4, "hit_through": 8,
+                "view_navmesh": 0x10, "view_paths": 0x20, "view_sight": 0x40, "view_sound": 0x80,
+                "hide_map": 0x100, "hide_objects": 0x200, "hide_chars": 0x400, "hide_effects": 0x800,
+                "view_areas": 0x1000}
 
 
 def soulbrandt_data_dir(game=None, env=os.environ):
@@ -4891,7 +4894,7 @@ class HitboxView:
         flags = self.flags() ^ HITBOX_FLAGS[action]
         struct.pack_into("<I", self.memory(), 0, flags)
         return "%s %s%s" % (label, "ON" if flags & HITBOX_FLAGS[action] else "OFF",
-                            "" if self.running() else " (once the plugin runs: see the Utility tab)")
+                            "" if self.running() else " (once the plugin runs: see the Views tab)")
 
     def off(self):
         if self.flags():
@@ -5083,10 +5086,19 @@ ACTIONS = (
     ("mp", "Infinite MP", "Player", ""),
     ("inf_items", "Infinite consumables and arrows", "Player", ""),
     ("noclip", "No clip", "Utility", ""),
-    ("hit_chars", "Hitboxes: characters", "Utility", ""),
-    ("hit_attacks", "Hitboxes: attacks", "Utility", ""),
-    ("hit_filled", "Hitboxes: filled shapes", "Utility", ""),
-    ("hit_through", "Hitboxes: seen through walls", "Utility", ""),
+    ("hit_chars", "Hitboxes: characters", "Views", ""),
+    ("hit_attacks", "Hitboxes: attacks", "Views", ""),
+    ("hit_filled", "Filled hitboxes and navmesh", "Views", ""),
+    ("hit_through", "Views seen through walls", "Views", ""),
+    ("view_navmesh", "Navmesh near you", "Views", ""),
+    ("view_areas", "Event triggers near you", "Views", ""),
+    ("view_paths", "Enemy paths", "Views", ""),
+    ("view_sight", "Enemy sight", "Views", ""),
+    ("view_sound", "Sound range", "Views", ""),
+    ("hide_map", "Hide the map", "Views", ""),
+    ("hide_objects", "Hide objects", "Views", ""),
+    ("hide_chars", "Hide characters", "Views", ""),
+    ("hide_effects", "Hide effects", "Views", ""),
     ("all_damage", "No damage (everyone)", "Enemies", ""),
     ("all_death", "No death (everyone)", "Enemies", ""),
     ("ai_off", "AI off", "Enemies", ""),
@@ -5114,7 +5126,7 @@ ACTIONS = (
     ("skip_tutorial", "Skip tutorial", "Game", ""),
     ("new_items", "Spawn weapon at start", "Game", ""),
 )
-TABS = ("Player", "Enemies", "Travel", "Items", "Utility", "Game", "Hotkeys")
+TABS = ("Player", "Enemies", "Travel", "Items", "Utility", "Views", "Game", "Hotkeys")
 IN_LEVEL_ONLY = ("hp_low", "hp_full", "save_pos", "load_pos", "to_title",
                   "body_form", "skip_tutorial",
                   "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill")   # else: nothing happens
@@ -6001,6 +6013,7 @@ class Window:
         self.build_travel(self.tabs["Travel"])
         self.build_items(self.tabs["Items"])
         self.build_utility(self.tabs["Utility"])
+        self.build_views(self.tabs["Views"])
         self.build_game(self.tabs["Game"])
         self.build_hotkeys(self.tabs["Hotkeys"])
         self.tab_buttons = {}
@@ -6317,20 +6330,33 @@ class Window:
         both.grid(row=0, column=3, rowspan=len(WORLDS), sticky="n", padx=(16, 0))
         self.action_button(both, "all_pbwt", width=16).pack()
         self.action_button(both, "all_pwwt", width=16).pack(pady=(4, 0))
-        hits = ttk.LabelFrame(frame, text="HITBOXES IN THE GAME", padding=6)
-        hits.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(10, 0))
-        self.hitbox_button = ttk.Button(hits, text="Install", width=12, command=self.hitbox_clicked)
+
+    def build_views(self, frame):
+        """What the plugin can make the game show: its install button, then the tick boxes."""
+        tk, ttk = self.tk, self.ttk
+        setup = ttk.LabelFrame(frame, text="THE GAME'S HIDDEN VIEWS", padding=6)
+        setup.grid(row=0, column=0, sticky="ew")
+        self.hitbox_button = ttk.Button(setup, text="Install", width=12, command=self.hitbox_clicked)
         self.hitbox_button.grid(row=0, column=0, sticky="nw", padx=(0, 10))
         self.hitbox_text = tk.StringVar(value="")
-        ttk.Label(hits, textvariable=self.hitbox_text, wraplength=290, justify="left").grid(row=0, column=1, sticky="w")
-        ticks = ttk.Frame(hits)
-        ticks.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        for index, (action, text) in enumerate((("hit_chars", "Characters"), ("hit_filled", "Filled shapes"),
-                                                ("hit_attacks", "Attacks"), ("hit_through", "Seen through walls"))):
-            self.checks[action] = tk.BooleanVar(value=False)
-            ttk.Checkbutton(ticks, text=text, variable=self.checks[action],
-                            command=lambda a=action: self.send("action", (a,))).grid(
-                row=index // 2, column=index % 2, sticky="w", padx=(0, 30))
+        ttk.Label(setup, textvariable=self.hitbox_text, wraplength=380, justify="left").grid(row=0, column=1, sticky="w")
+        for row, (title, ticks) in enumerate((
+                ("HITBOXES", (("hit_chars", "Characters"), ("hit_attacks", "Attacks"))),
+                ("WORLD AND ENEMIES", (("view_navmesh", "Navmesh near you"), ("view_areas", "Event triggers near you"),
+                                       ("view_paths", "Enemy paths"), ("view_sight", "Enemy sight"),
+                                       ("view_sound", "Sound range"))),
+                ("HIDE", (("hide_map", "Map"), ("hide_objects", "Objects"), ("hide_chars", "Characters"),
+                          ("hide_effects", "Effects"))),
+                ("LOOK", (("hit_filled", "Filled hitboxes and navmesh"), ("hit_through", "Seen through walls")))), 1):
+            box = ttk.LabelFrame(frame, text=title, padding=6)
+            box.grid(row=row, column=0, sticky="ew", pady=(10, 0))
+            box.columnconfigure(0, minsize=270)
+            for index, (action, text) in enumerate(ticks):
+                self.checks[action] = tk.BooleanVar(value=False)
+                ttk.Checkbutton(box, text=text, variable=self.checks[action],
+                                command=lambda a=action: self.send("action", (a,))).grid(
+                    row=index // 2, column=index % 2, sticky="w")
+        frame.columnconfigure(0, weight=1)
         self.hitbox_state, self.hitbox_updated, self.hitbox_tick = None, False, 0
         self.show_hitboxes()
 
@@ -6372,11 +6398,11 @@ class Window:
             plugin = self.hitbox_plugin()
             if self.hitbox_state == "absent":
                 moved = plugin.install()
-                self.message.set("Hitbox view installed. Allow it in Soulbrandt's Mods window (F1).%s" % (
-                    " Your mods stay on; to turn one on or off there, remove the hitbox view first." if moved else ""))
+                self.message.set("Hidden views installed. Allow it in Soulbrandt's Mods window (F1).%s" % (
+                    " Your mods stay on; to turn one on or off there, remove the hidden views first." if moved else ""))
             else:
                 plugin.remove()
-                self.message.set("Hitbox view removed.")
+                self.message.set("Hidden views removed.")
             self.hitbox_updated = False
         except (CheatError, OSError) as e:
             self.message.set("Error: %s" % e)

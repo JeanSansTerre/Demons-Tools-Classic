@@ -54,7 +54,7 @@ materials; learn spells and miracles. Search across all categories.
 memorization without the Nexus trainer, open the Phalanx door, kill the Fool's Idol dregling, world tendency per
 archstone (and all Pure Black / Pure White).
 
-**Hitboxes in the game** (Utility tab): see below.
+**Views**: hitboxes, navmesh, event triggers and more, drawn in the game: see below.
 
 **Game**: game speed with a ticked switch and faster / slower hotkeys, Quitout (back to the title without saving),
 skip the tutorial, and start options for new characters: NG+5, a chosen starting weapon, all Pure Black or all Pure
@@ -62,19 +62,29 @@ White at the start. The start options begin unticked every time the app starts.
 
 **Hotkeys**: every action with its key.
 
-## Hitboxes in the game
+## Hidden views in the game
 
 The game still has the code its developers used to draw hitboxes. A small plugin (`plugin/hitboxes.c`) makes it run
-again, so the shapes are drawn by the game itself. It needs Soulbrandt 0.2.2 or newer, on Windows.
+again, and uses it to draw other things players never see. It needs Soulbrandt 0.2.2 or newer, on Windows.
 
-1. On the **Utility** tab, under **Hitboxes in the game**, press **Install** while the game is closed.
+1. On the **Views** tab, press **Install** while the game is closed.
 2. Start Soulbrandt, open **Mods** (F1), choose `hitboxes.dll` under **Plugins**, then **I trust it** and
    **Restart now**. Soulbrandt asks this for every plugin, and the app never answers for you.
-3. Tick what you want to see: **Characters**, **Attacks**, **Filled shapes** (instead of wireframes), **Seen through
-   walls** (and bodies). Each has its own hotkey on the **Hotkeys** tab. Nothing shows until you tick it, and closing the
-   app hides everything again.
+3. Tick what you want to see. Each box has its own hotkey on the **Hotkeys** tab. Nothing shows until you tick it, and
+   closing the app hides everything again.
 
-The shape around a character is the body the game uses for collisions, not the parts of it that can be hit.
+| Box | What it shows |
+|---|---|
+| Hitboxes: characters, attacks | the body the game uses for collisions (not the parts of it that can be hit), and each attack |
+| Navmesh near you | the floor that enemies can walk on, up to 12 m around you |
+| Event triggers near you | the zones that the game's events watch, up to 40 m away |
+| Enemy paths | the way an enemy has worked out |
+| Enemy sight | how far and how wide each enemy sees |
+| Sound range | how far the noises heard by enemies carry, while they last |
+| Hide map, objects, characters, effects | stops drawing them |
+| Filled hitboxes and navmesh | instead of lines only |
+| Seen through walls | nothing in front hides the shapes |
+
 Soulbrandt keeps the game offline while a plugin is on.
 
 When an update of the app brings a new version of the plugin, the app installs it by itself once the game is closed, and
@@ -127,7 +137,7 @@ downloads that exe.
 `1.0.1 test 12`. To try a branch before merging it, run the same workflow on that branch without **release** ticked.
 Pull requests only check that the exe builds.
 
-**The hitbox plugin:** `plugin/hitboxes.dll` is built from `plugin/hitboxes.c` and kept in the repository, because
+**The plugin for the hidden views:** `plugin/hitboxes.dll` is built from `plugin/hitboxes.c` and kept in the repository, because
 players have to allow the file again each time it changes. After changing the source, build it again with MinGW-w64, in
 the `plugin` folder:
 
