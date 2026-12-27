@@ -1361,7 +1361,8 @@ static void find_enemies(des_plugin_ctx* ctx, vec player, int sight)
     }
 }
 
-/* The game measures them flat, so each is a disc and not a sphere. */
+/* A sound reaches a ball around it, even through walls. Only the disc at its own height is shown: higher or lower, it
+ * reaches less far than that. */
 static void find_sounds(void)
 {
     const uint32_t man = follow(PP_AI_MAN);
