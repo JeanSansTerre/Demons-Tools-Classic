@@ -4808,7 +4808,7 @@ class Durability:
 
     def toggle(self):
         self.want, self.keep = not self.want, {}
-        return "Weapons never wear out %s" % ("ON" if self.want else "OFF")
+        return "Infinite durability %s" % ("ON" if self.want else "OFF")
 
     def off(self):
         self.want, self.keep = False, {}
@@ -4887,7 +4887,7 @@ class Durability:
             raise CheatError("nothing in your %s hand" % hand)
         ident, at = held
         value = self.full(ident) if repair else 0
-        self.keep.pop((at, ident), None)        # else Weapons never wear out would put the old value back
+        self.keep.pop((at, ident), None)        # else Infinite durability would put the old value back
         self.mem.poke(at + 4, 0)
         self.mem.poke(at, value)
         return "%s hand: %s" % (hand.capitalize(), "repaired (%d)" % value if repair else "broken")
@@ -5465,7 +5465,7 @@ ACTIONS = (
     ("stamina", "Infinite stamina", "Player", ""),
     ("mp", "Infinite MP", "Player", ""),
     ("inf_items", "Infinite consumables and arrows", "Player", ""),
-    ("no_wear", "Weapons never wear out", "Wear, status", ""),
+    ("no_wear", "Infinite durability", "Wear, status", ""),
     ("repair_right", "Repair right hand", "Wear, status", ""),
     ("break_right", "Break right hand", "Wear, status", ""),
     ("repair_left", "Repair left hand", "Wear, status", ""),
