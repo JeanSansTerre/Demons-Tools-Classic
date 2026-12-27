@@ -88,10 +88,10 @@ LOG_PATH = os.path.join(APP_DIR, "soulbrandt_cheats.log")
 SETTINGS_PATH = os.path.join(APP_DIR, "soulbrandt_cheats_settings.json")
 SPOTS_PATH = os.path.join(APP_DIR, "demons_tools_spots.json")
 GAME_EXE = "Soulbrandt.exe"
-LINKS = {   # what the red bar at the top of the window says
-    "closed": ("Game not running", "#f0c4b8"),
-    "starting": ("Soulbrandt is open, waiting for the game to load", "#ffc46b"),
-    "attached": ("Attached to the game", "#8fe08f"),
+LINKS = {   # what the top of the window says
+    "closed": ("Game not running", "#e0584f"),
+    "starting": ("Soulbrandt is open, waiting for the game to load", "#e0a040"),
+    "attached": ("Attached to the game", "#6fcf6f"),
 }
 
 
@@ -6347,7 +6347,7 @@ def install_update(release):
 
 # ---------------------------------------------------------------- window
 
-BANNER_RED = "#6e1c1c"                    # the title bar (Windows 11) and the bar right under it
+BANNER_RED = "#6e1c1c"                    # the window's own title bar (Windows 11)
 # the window around the tabs is darker than the tabs' contents, so the boxes stand out from the bottom row
 COLOURS = {"bg": "#0f0f0f", "card": "#1d1d1b", "panel": "#2e2e2b", "hi": "#44443f", "text": "#f0e5d1",
            "muted": "#8f8878", "red": "#9a2b2b", "underline": "#d03a3a", "gold": "#d9b26a", "field": "#0c0c0c", "line": "#5b574d"}
@@ -6416,18 +6416,19 @@ class Window:
         root.title("Demon's Tools Classic")
         self.apply_style()
         root.resizable(False, False)
-        # the top: a red bar with the connection, version and updates, then the buttons for the game as a whole
-        head = ttk.Frame(root, padding=(10, 7), style="Banner.TFrame")
-        head.grid(row=0, column=0, sticky="ew")
         outer = ttk.Frame(root, padding=10, style="Outer.TFrame")
-        outer.grid(row=1, column=0)
+        outer.grid()
+
+        # the top: connection, version and updates, then the buttons for the game as a whole
+        head = ttk.Frame(outer, style="Outer.TFrame")
+        head.grid(row=0, column=0, sticky="ew")
         self.link = tk.StringVar(value=LINKS[engine.link][0])
-        self.link_label = ttk.Label(head, textvariable=self.link, foreground=LINKS[engine.link][1], style="Banner.TLabel")
+        self.link_label = ttk.Label(head, textvariable=self.link, foreground=LINKS[engine.link][1], style="Outer.TLabel")
         self.link_label.pack(side="left")
         self.build_updater(head)
         self.info = tk.StringVar(value=engine.info)
         ttk.Label(outer, textvariable=self.info, wraplength=600, foreground=COLOURS["muted"], style="Outer.TLabel").grid(
-            row=1, column=0, sticky="w")
+            row=1, column=0, sticky="w", pady=(2, 0))
         bar = ttk.Frame(outer, style="Outer.TFrame")
         bar.grid(row=2, column=0, sticky="ew", pady=(8, 10))
         ttk.Button(bar, text="Start game", command=self.start).pack(side="left", padx=(0, 6))
@@ -7097,8 +7098,6 @@ class Window:
             style.configure("TLabel", background=CARD, foreground=TEXT)
             style.configure("Outer.TFrame", background=BG)
             style.configure("Outer.TLabel", background=BG, foreground=TEXT)
-            style.configure("Banner.TFrame", background=BANNER_RED)
-            style.configure("Banner.TLabel", background=BANNER_RED, foreground=TEXT)
             style.configure("Info.TFrame", background=PANEL)
             style.configure("Info.TLabel", background=PANEL, foreground=TEXT)
             style.configure("TLabelframe", background=CARD, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD)
@@ -7605,7 +7604,7 @@ class Window:
         What it finds is said at the bottom of the window."""
         self.update_button = self.ttk.Button(bar, text="Check for updates", command=self.update_clicked)
         self.update_button.pack(side="right")
-        self.ttk.Label(bar, text="v%s" % VERSION, style="Banner.TLabel").pack(side="right", padx=(10, 8))
+        self.ttk.Label(bar, text="v%s" % VERSION, foreground="#8f8878", style="Outer.TLabel").pack(side="right", padx=(10, 8))
         self.update_found, self.update_busy = None, False
         self.update_events = queue.Queue()
 
