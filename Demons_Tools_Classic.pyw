@@ -4695,6 +4695,159 @@ def add_one(mem, item_id, quantity, kind=KIND_WEAPON):
 
 
 
+# ---------------------------------------------------------------- weapon wear, status ailments
+
+# In the saved character, for each equipment slot (0 left hand 1, 1 right hand 1, 2 left hand 2, 3 right hand 2):
+# the item's place in the inventory list, then its id. After them, which of its two slots each hand uses (0 or 1).
+EQUIP_PLACE, EQUIP_ID, HAND_IN_USE = 0x148, 0x1A8, {"left": 0x1A0, "right": 0x1A4}
+HAND_SLOTS = 4
+BARE_HANDS = 100300
+WEAPONS_AT = 0x0C               # in the parameter tables: the weapons (EquipParamWeapon)
+WEAPON_MAX_AT = 0x2A            # in a weapon's row: its full durability (16 bits)
+
+
+class Durability:
+    """The wear of the weapons and shields in your hands. The inventory keeps two words for each: its durability (0:
+    broken) and the wear counted so far. A hit adds 1 or 2 to the second, and each time it gets to 10 the first goes
+    down by 1. So putting the second back to 0 many times a second is enough for a weapon never to wear out."""
+
+    def __init__(self, mem, require_offline):
+        self.mem, self.require_offline = mem, require_offline
+        self.want, self.keep = False, {}
+
+    def toggle(self):
+        self.want, self.keep = not self.want, {}
+        return "Weapons never wear out %s" % ("ON" if self.want else "OFF")
+
+    def off(self):
+        self.want, self.keep = False, {}
+
+    def _person(self):
+        data = self.mem.words(GAME_DATA, 1)[0]
+        person = self.mem.words(data + PERSON, 1)[0] if pointer_ok(data) else 0
+        if not pointer_ok(person):
+            raise CheatError("game not ready")
+        return person
+
+    def held(self, person):
+        """{slot: (item id, address of its two words)} for the hand slots with a weapon or shield in them."""
+        places = self.mem.words(person + EQUIP_PLACE, HAND_SLOTS)
+        ids = self.mem.words(person + EQUIP_ID, HAND_SLOTS)
+        _, slots, array = self.mem.words(person + INV_AT + INV_LIST + 8, 3)
+        size, _, records = self.mem.words(person + INV_AT + VAR_TABLE + 8, 3)
+        if not (pointer_ok(array) and pointer_ok(records) and 0 < slots <= 4096 and 0 < size <= 4096):
+            raise CheatError("inventory not found")
+        found = {}
+        for slot, (place, ident) in enumerate(zip(places, ids)):
+            if ident in (EMPTY, BARE_HANDS) or place >= slots:
+                continue
+            kind, listed, _, record = self.mem.words(array + place * SLOT_SIZE, 4)
+            if kind == KIND_WEAPON and listed == ident and record < size:       # else: being changed right now
+                found[slot] = (ident, records + 8 * record)
+        return found
+
+    def update(self):
+        if not self.want:
+            return
+        if not in_level(self.mem):
+            self.keep = {}              # maybe another character: start again from what is there
+            return
+        keep = {}
+        for ident, at in self.held(self._person()).values():
+            left, wear = self.mem.words(at, 2)
+            if left > 9999:
+                continue                # not a durability
+            # what takes durability off in one go (acid) is put back too
+            keep[at, ident] = wanted = max(left, self.keep.get((at, ident), 0))
+            if left < wanted:
+                self.mem.poke(at, wanted)
+            if 0 < signed(wear):
+                self.mem.poke(at + 4, 0)
+        self.keep = keep
+
+    def full(self, ident):
+        """A weapon's full durability, from the game's own table (or from our list if it isn't found there)."""
+        try:
+            tables = self.mem.words(PARAM_ROOT, 1)[0]
+            table = self.mem.words(self.mem.words(tables + WEAPONS_AT, 1)[0] + 0x20, 1)[0]
+            rows = self.mem.words(table + 8, 1)[0] & 0xFFFF
+            index = table + ((self.mem.words(table - 0x10, 1)[0] + 15) & ~15)
+            entries = struct.unpack(">%dI" % (2 * rows), self.mem.read(index, 8 * rows))
+            row = table + self.mem.words(table + 0x34 + 12 * entries[entries[::2].index(ident) * 2 + 1], 1)[0]
+            value = int.from_bytes(self.mem.read(row + WEAPON_MAX_AT, 2), "big")
+            if 0 < value <= 9999:
+                return value
+            log("durability of %d: unexpected maximum %d" % (ident, value))
+        except (CheatError, OSError, ValueError, IndexError, struct.error) as e:
+            log("durability of %d: not found in the game's table (%s)" % (ident, e))
+        if ident not in WEAPON_DURABILITY:
+            raise CheatError("this weapon's full durability was not found")
+        return WEAPON_DURABILITY[ident]
+
+    def set(self, hand, repair):
+        """Repair or break what is in one hand."""
+        self.require_offline()
+        person = self._person()
+        use = self.mem.words(person + HAND_IN_USE[hand], 1)[0]
+        if use > 1:
+            raise CheatError("unexpected weapon slot (%d): nothing changed" % use)
+        held = self.held(person).get(2 * use + (hand == "right"))
+        if held is None:
+            raise CheatError("nothing in your %s hand" % hand)
+        ident, at = held
+        value = self.full(ident) if repair else 0
+        self.keep.pop((at, ident), None)        # else Weapons never wear out would put the old value back
+        self.mem.poke(at + 4, 0)
+        self.mem.poke(at, value)
+        return "%s hand: %s" % (hand.capitalize(), "repaired (%d)" % value if repair else "broken")
+
+
+# Your ailment meters: how much more you can take, then the same three when full. The ailment starts at 0, and the
+# game fills the meter up again at that moment. "type" is what an ailment's effect has in its row, at +4.
+AILMENTS = {"poison": (0, 2), "plague": (1, 5), "bleed": (2, 6)}        # (place among the three, type)
+AILMENTS_LEFT, AILMENTS_FULL = 0x3E8, 0x3F4
+
+
+class Immunity:
+    """Keeps your ailment meters full. A hit that takes a whole meter at once still starts the ailment, so one that is
+    on you is ended too, by the game itself (as for Body form)."""
+
+    def __init__(self, mem, require_offline):
+        self.mem, self.require_offline = mem, require_offline
+        self.want = {name: False for name in AILMENTS}
+        self.types = {}                 # effect id -> its type
+
+    def toggle(self, table, key, name):
+        table[key] = not table[key]
+        return "%s %s" % (name, "ON" if table[key] else "OFF")
+
+    def off(self):
+        for name in self.want:
+            self.want[name] = False
+
+    def update(self):
+        wanted = [AILMENTS[name] for name, on in self.want.items() if on]
+        if not wanted or not in_level(self.mem):
+            return
+        player = self.mem.words(self.mem.words(CHR_MAN, 1)[0] + PLAYER, 1)[0]
+        if not self.mem.words(player + HP, 1)[0]:
+            return
+        meters = self.mem.words(player + AILMENTS_LEFT, 6)
+        for place, _ in wanted:
+            left, full = signed(meters[place]), meters[place + 3]
+            if left < full <= 100000:
+                self.mem.poke(player + AILMENTS_LEFT + 4 * place, full)
+        types = {kind for _, kind in wanted}
+        for node, words in effects(self.mem, player):
+            ident, row = words[EFFECT_ID // 4], words[EFFECT_PARAM // 4]
+            if ident not in self.types and pointer_ok(row):
+                self.types[ident] = self.mem.read(row + 4, 1)[0]
+            ending = words[EFFECT_END // 4] >> 8 & 0xFF
+            if self.types.get(ident) in types and words[EFFECT_STATE // 4] in (2, 3) and not ending:
+                self.mem.poke_byte(node + EFFECT_END, 1)
+                log("immunity: ended effect %d" % ident)
+
+
 # ---------------------------------------------------------------- world tendency
 # From soulbrandt's docs/47, section 1.12 (its own "Change Tendency").
 
@@ -5100,6 +5253,14 @@ ACTIONS = (
     ("stamina", "Infinite stamina", "Player", ""),
     ("mp", "Infinite MP", "Player", ""),
     ("inf_items", "Infinite consumables and arrows", "Player", ""),
+    ("no_wear", "Weapons never wear out", "Wear, status", ""),
+    ("repair_right", "Repair right hand", "Wear, status", ""),
+    ("break_right", "Break right hand", "Wear, status", ""),
+    ("repair_left", "Repair left hand", "Wear, status", ""),
+    ("break_left", "Break left hand", "Wear, status", ""),
+    ("no_poison", "Immune to poison", "Wear, status", ""),
+    ("no_plague", "Immune to plague", "Wear, status", ""),
+    ("no_bleed", "Immune to bleed", "Wear, status", ""),
     ("noclip", "No clip", "Utility", ""),
     ("hit_chars", "Hitboxes: characters", "Views", ""),
     ("hit_attacks", "Hitboxes: attacks", "Views", ""),
@@ -5145,10 +5306,11 @@ ACTIONS = (
     ("new_items", "Spawn weapon at start", "Game", ""),
 )
 TABS = ("Player", "Enemies", "Travel", "Items", "Utility", "Views", "Game", "Hotkeys")
-IN_LEVEL_ONLY = ("hp_low", "hp_full", "save_pos", "load_pos", "to_title",
+KEY_PAGES = TABS[:1] + ("Wear, status",) + TABS[1:]      # the rest of the Player tab, so that no page is too long
+IN_LEVEL_ONLY = ("repair_right", "break_right", "repair_left", "break_left", "hp_low", "hp_full", "save_pos", "load_pos", "to_title",
                   "body_form", "skip_tutorial",
                   "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill")   # else: nothing happens
-CHECKS = ("speed", "freeze", "no_damage", "no_death", "stamina", "mp", "no_roll",
+CHECKS = ("speed", "freeze", "no_damage", "no_death", "stamina", "mp", "no_roll", "no_wear", "no_poison", "no_plague", "no_bleed",
           "all_damage", "all_death", "ai_off", "one_hit", "new_ng", "new_items", "inf_items", "noclip", "start_pbwt", "start_pwwt", "tgt_freeze") + tuple(HITBOX_FLAGS)
 
 
@@ -5238,6 +5400,8 @@ class Engine:
         self.speed = Speed(self.mem, chosen)
         self.no_roll = NoRoll(self.mem)
         self.infinite = InfiniteItems(self.mem, self.require_offline)
+        self.durability = Durability(self.mem, self.require_offline)
+        self.immunity = Immunity(self.mem, self.require_offline)
         self.noclip = NoClip(self.mem, self.require_offline,
                              speed=self.noclip.speed if hasattr(self, "noclip") else saved_noclip_speed())
         old_items, old_level = getattr(self, "new_items", None), getattr(self, "start_tendency", None)
@@ -5309,6 +5473,7 @@ class Engine:
         c, e = self.cheats, self.extras
         return {"no_damage": c.you[NO_DAMAGE], "no_death": c.you[NO_DEAD],
                 "stamina": e.refill[STAMINA], "mp": e.refill[MP], "inf_items": self.infinite.want, "noclip": self.noclip.want,
+                "no_wear": self.durability.want, **{"no_" + name: on for name, on in self.immunity.want.items()},
                 "all_damage": c.all[NO_DAMAGE], "all_death": c.all[NO_DEAD],
                 "ai_off": e.others["ai"], "one_hit": e.others["kill"], "tgt_freeze": self.target.want["freeze"],
                 "no_roll": self.no_roll.want["roll"], "new_ng": self.new_game.armed, "new_items": self.new_items.armed,
@@ -5324,7 +5489,8 @@ class Engine:
                  "stamina": (e, e.refill, STAMINA), "mp": (e, e.refill, MP),
                  "ai_off": (e, e.others, "ai"), "one_hit": (e, e.others, "kill"),
                  "no_roll": (self.no_roll, self.no_roll.want, "roll"),
-                 "tgt_freeze": (self.target, self.target.want, "freeze")}
+                 "tgt_freeze": (self.target, self.target.want, "freeze"),
+                 **{"no_" + name: (self.immunity, self.immunity.want, name) for name in AILMENTS}}
         if name in flags:
             owner, table, key = flags[name]
             if not table[key] and self.console_error and "ONLINE" in self.console_error:
@@ -5346,7 +5512,12 @@ class Engine:
                 "hp_full": lambda: set_hp(self.mem, self.require_offline, 100),
                 "save_pos": self.position.save, "load_pos": self.position.load,
                 "speed": self.speed.toggle, "speed_up": self.speed.faster,
-                "speed_down": self.speed.slower, "freeze": self.speed.freeze, "new_ng": self.new_game.toggle, "inf_items": self.infinite.toggle, "noclip": self.noclip.toggle, "new_items": self.new_items.toggle,
+                "speed_down": self.speed.slower, "freeze": self.speed.freeze, "new_ng": self.new_game.toggle, "inf_items": self.infinite.toggle, "no_wear": self.durability.toggle,
+                "repair_right": lambda: self.durability.set("right", True),
+                "break_right": lambda: self.durability.set("right", False),
+                "repair_left": lambda: self.durability.set("left", True),
+                "break_left": lambda: self.durability.set("left", False),
+                "noclip": self.noclip.toggle, "new_items": self.new_items.toggle,
                 "start_pbwt": lambda: self.start_tendency.toggle("Pure Black"),
                 "start_pwwt": lambda: self.start_tendency.toggle("Pure White"),
                 "to_title": lambda: return_to_title(self.mem, self.require_offline),
@@ -5441,7 +5612,7 @@ class Engine:
 
     def apply_now(self):
         for job in (self.cheats.update, self.extras.update_refill, self.extras.update_others,
-                    self.extras.update_kill, self.target.update, self.no_roll.update):
+                    self.extras.update_kill, self.target.update, self.no_roll.update, self.immunity.update):
             try:
                 job()
             except Refused as e:
@@ -5463,6 +5634,7 @@ class Engine:
         if self.pending:
             self.place_off()
         for part in (self.extras, self.cheats, self.target, self.speed, self.no_roll, self.infinite, self.noclip,
+                     self.durability, self.immunity,
                      self.hitboxes):
             try:
                 part.off()
@@ -5604,7 +5776,8 @@ class Engine:
                     or self.target.want["freeze"] or self.target.frozen
                     or self.cheats.active() or self.cheats.mine
                     or self.no_roll.want["roll"] or self.no_roll.applied
-                    or self.infinite.want or self.noclip.active)
+                    or self.infinite.want or self.noclip.active
+                    or self.durability.want or any(self.immunity.want.values()))
 
     def read_stats(self):
         try:
@@ -5715,6 +5888,10 @@ class Engine:
             jobs.append(extras.update_others)
         if self.noclip.active:
             jobs.append(self.noclip.update)
+        if self.durability.want:
+            jobs.append(self.durability.update)
+        if any(self.immunity.want.values()):
+            jobs.append(self.immunity.update)
         if self.infinite.want and now >= self.next_items:
             self.next_items = now + InfiniteItems.EVERY
             jobs.append(self.infinite.update)
@@ -6112,13 +6289,13 @@ class Window:
             ttk.Button(parent, text=label, width=28, command=lambda a=action: self.send("action", (a,))).grid(
                 row=row, column=0, columnspan=3, sticky="w", pady=pady)
 
-    def action_button(self, parent, action, width=8):
-        text = {"tgt_kill": "Kill"}.get(action, self.labels[action])
+    def action_button(self, parent, action, width=8, text=None):
+        text = text or {"tgt_kill": "Kill"}.get(action, self.labels[action])
         return self.ttk.Button(parent, text=text, width=width, command=lambda: self.send("action", (action,)))
 
     def build_hotkeys(self, frame):
         """Every action with its hotkey and a 'Set key' button: the one place where keys are chosen. One small tab
-        per tab of the app, drawn like the main tabs (red when chosen)."""
+        per page (KEY_PAGES), drawn like the main tabs (red when chosen)."""
         tk, ttk = self.tk, self.ttk
         ttk.Label(frame, text="Click Set key, then press the key. Esc cancels, Delete removes it.",
                   foreground="#8a8a8a").grid(row=0, column=0, columnspan=3, sticky="w")
@@ -6126,7 +6303,7 @@ class Window:
         bar.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
         stack = ttk.Frame(frame, padding=(0, 8, 0, 0))
         stack.grid(row=2, column=0, columnspan=3, sticky="nsew")
-        groups = [g for g in TABS if any(grp == g for _, _, grp, _ in ACTIONS)]
+        groups = [g for g in KEY_PAGES if any(grp == g for _, _, grp, _ in ACTIONS)]
         self.key_pages, self.key_tab_buttons = {}, {}
         for group in groups:
             page = ttk.Frame(stack)
@@ -6184,7 +6361,26 @@ class Window:
         self.action_button(row, "hp_low").pack(side="left", padx=(8, 4))
         self.action_button(row, "hp_full").pack(side="left")
         line = 1
-        for action in ("no_damage", "no_death", "stamina", "mp", "inf_items", "no_roll", "one_hit", "body_form", "save_pos", "load_pos"):
+        for action in ("no_damage", "no_death", "stamina", "mp", "inf_items", "no_wear", "no_roll", "one_hit"):
+            self.action_row(frame, line, action)
+            line += 1
+        row = ttk.Frame(frame)
+        row.grid(row=line, column=0, columnspan=3, sticky="w")
+        ttk.Label(row, text="Immune to").pack(side="left")
+        for name in AILMENTS:
+            action = "no_" + name
+            self.checks[action] = tk.BooleanVar(value=False)
+            ttk.Checkbutton(row, text=name, variable=self.checks[action],
+                            command=lambda a=action: self.send("action", (a,))).pack(side="left", padx=(8, 0))
+        row = ttk.Frame(frame)
+        row.grid(row=line + 1, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        for column, hand in enumerate(("right", "left")):
+            ttk.Label(row, text="%s hand" % hand.capitalize()).grid(row=0, column=3 * column, padx=(16 * column, 6))
+            for place, what in enumerate(("repair", "break")):
+                self.action_button(row, "%s_%s" % (what, hand), text=what.capitalize()).grid(
+                    row=0, column=3 * column + 1 + place, padx=(0, 4))
+        line += 2
+        for action in ("body_form", "save_pos", "load_pos"):
             self.action_row(frame, line, action, pady={"body_form": (10, 0), "save_pos": (4, 0), "load_pos": (4, 0)}.get(action, 0))
             line += 1
         box = ttk.LabelFrame(frame, text="STATS", padding=6)
