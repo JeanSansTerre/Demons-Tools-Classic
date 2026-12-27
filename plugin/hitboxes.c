@@ -674,7 +674,7 @@ static const float s_view_rgb[VIEWS][3] = {
 #define FRAMES          4u            /* the renderer is at most this far behind the game's thread */
 #define LINE_ALPHA      0.80f         /* a carrier's alpha: this, and a step for each view and frame */
 #define FILL_ALPHA      0.25f
-#define ALPHA_STEP      0.004f
+#define ALPHA_STEP      0.0005f       /* too small to see */
 #define PI              3.14159265f
 
 typedef struct { vec a, b; } line_t;
@@ -840,13 +840,13 @@ static void find_navmesh(vec at)
     s_view = out;
 }
 
-/* The map file's rotation: degrees, around x, then y, then z. */
-static vec turned(vec p, vec degrees)
+/* An area's rotation, in radians, as the game applies it: around z, then x, then y, with z's angle for x too. */
+static vec turned(vec p, vec turn)
 {
-    const float x = degrees.x * PI / 180.0f, y = degrees.y * PI / 180.0f, z = degrees.z * PI / 180.0f;
+    const float x = turn.z, y = turn.y, z = turn.z;
+    p = (vec){p.x * cosf(z) - p.y * sinf(z), p.x * sinf(z) + p.y * cosf(z), p.z};
     p = (vec){p.x, p.y * cosf(x) - p.z * sinf(x), p.y * sinf(x) + p.z * cosf(x)};
-    p = (vec){p.x * cosf(y) + p.z * sinf(y), p.y, p.z * cosf(y) - p.x * sinf(y)};
-    return (vec){p.x * cosf(z) - p.y * sinf(z), p.x * sinf(z) + p.y * cosf(z), p.z};
+    return (vec){p.x * cosf(y) + p.z * sinf(y), p.y, p.z * cosf(y) - p.x * sinf(y)};
 }
 
 static void add_area(uint32_t entry, vec player)
