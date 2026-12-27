@@ -29,6 +29,7 @@ FLAGS_LOW = 0x314       # low half of the 64-bit flags at +0x310
 HP = 0x3C4              # HP, max HP, MP, max MP, stamina, max stamina
 NO_DAMAGE = 0x4
 NO_DEAD = 0x10          # hits cannot take HP below 1
+NO_STAGGER = 0x8000     # the game's "EventSuperArmor": hits hurt, but don't interrupt (run on its own code, 2026-12-27)
 GAME_DATA = 0x01B4EF9C   # pointer to the game's data
 NG_CYCLE = 0x34          # 0 = NG ... 5 = NG+5, the game's own maximum
 NG_MAX = 5
@@ -377,7 +378,7 @@ def characters(mem):
 class Cheats:
     def __init__(self, mem, require_offline):
         self.mem, self.require_offline = mem, require_offline
-        self.you = {NO_DAMAGE: False, NO_DEAD: False}
+        self.you = {NO_DAMAGE: False, NO_DEAD: False, NO_STAGGER: False}
         self.all = {NO_DAMAGE: False, NO_DEAD: False}
         self.mine = set()   # (character, bit) pairs that we set
 
@@ -388,7 +389,7 @@ class Cheats:
         self.mine = {(c, bit) for c, bit in self.mine if c in found}
         for c in found:
             flags = new = self.mem.words(c + FLAGS_LOW, 1)[0]
-            for bit in (NO_DAMAGE, NO_DEAD):
+            for bit in self.you:
                 if self.all.get(bit) or (c == player and self.you[bit]):
                     if not new & bit:
                         new |= bit
@@ -418,6 +419,7 @@ class Cheats:
         player, found = characters(self.mem)
         hp, max_hp, mp, max_mp, _, max_stamina = self.mem.words(player + HP, 6)
         on = [n for n, v in (("no death", self.you[NO_DEAD]), ("no damage", self.you[NO_DAMAGE]),
+                             ("infinite poise", self.you[NO_STAGGER]),
                              ("all no death", self.all[NO_DEAD]), ("all no damage", self.all[NO_DAMAGE])) if v]
         return "HP %d/%d  MP %d/%d  max stamina %d | %d characters | on: %s" % (
             hp, max_hp, mp, max_mp, max_stamina, len(found), ", ".join(on) or "nothing")
@@ -4352,14 +4354,20 @@ def floats_at(mem, address, count):
 # (42 -> 27, 28 -> 16) and the plague effect came when it went below 0 (10 -> -5).
 METERS = {"Bleed": 0x3F0, "Poison": 0x3E8, "Plague": 0x3EC}      # bleed sits after plague (seen falling ~20 per Crescent Falchion hit)
 IMMUNE = 999
+# Poise. Each hit adds the HP it took to a count; when the count reaches the enemy's limit, the enemy staggers and the
+# count starts again at 0. When the timer runs out, some of the count is taken off and the timer starts again.
+POISE_TIMER, POISE_COUNT = 0x2F0, 0x2F4
+POISE_ROW = 0x6C                # in the character's table of functions: the one that finds its parameters
+POISE_HOLDERS = {0x002BE568: 0x4A0, 0x002CEFB8: 0x668}      # that function -> where it looks in the character
+POISE_LIMIT = 0xAC              # in the parameters
 TARGET_STATUS = {1007: "Poisoned", 1009: "Plagued", 3020: "Poisoned", 6135: "Plagued", 6001: "Bleeding"}      # 3020: the kunai poison on some enemies, not yet confirmed       # effect ids seen on a target; more once bleed, curse and plague are seen
 STATUS_COLOURS = {"Poisoned": "#3cb043", "Plagued": "#a455d6", "Bleeding": "#b03030"}
 BAR_WIDTH = 200
-BAR_COLOURS = {"HP": "#ff2d2d", "Bleed": "#8e2a2a", "Poison": "#3cb043", "Plague": "#a455d6"}
+BAR_COLOURS = {"HP": "#ff2d2d", "Bleed": "#8e2a2a", "Poison": "#3cb043", "Plague": "#a455d6", "Poise": "#d9a520"}
 BALL = 24
 BALL_FILES = {"spell": "ball_red.png", "miracle": "ball_blue.png", "empty": "ball_empty.png"}      # next to the program (or in a folder called images)
 BALL_COLOURS = {"spell": "#d03030", "miracle": "#3a78e0"}
-TARGET_BARS = ("HP", "Bleed", "Poison", "Plague")       # poise and status build-up bars come when their places are found
+TARGET_BARS = ("HP", "Poise", "Bleed", "Poison", "Plague")
 
 
 class Target:
@@ -4412,7 +4420,7 @@ class Target:
         if pointer_ok(motion):
             ai = bool(self.mem.words(motion + AI_AT, 1)[0] >> 24 & AI_BIT)
         return {"character": c, "hp": hp, "max_hp": max_hp, "ai": ai, "frozen": c in self.frozen,
-                "bars": dict([("HP", (hp, max_hp))] + [(n, self.meter(c, n)) for n in METERS]),
+                "bars": dict([("HP", (hp, max_hp)), ("Poise", self.poise(c))] + [(n, self.meter(c, n)) for n in METERS]),
                 "effects": self.effect_list(c)}
 
     def learn(self):
@@ -4435,6 +4443,22 @@ class Target:
         value = 0 if value > 100000 else value          # negative numbers: it already took
         top = self.top[(c, name)] = max(self.top.get((c, name), value), value)
         return value, top
+
+    def poise(self, c):
+        """(what is left before it staggers, its limit). A limit of 0: every hit staggers it. None: nothing does."""
+        if self.mem.words(c + FLAGS_LOW, 1)[0] & NO_STAGGER:        # a scripted moment
+            return None, None
+        try:
+            find = self.mem.words(self.mem.words(self.mem.words(c, 1)[0] + POISE_ROW, 1)[0], 1)[0]
+            holder = self.mem.words(c + POISE_HOLDERS[find], 1)[0] if find in POISE_HOLDERS else 0
+            row = self.mem.words(holder + 4, 1)[0] if pointer_ok(holder) else 0
+            limit = signed(self.mem.words(row + POISE_LIMIT, 1)[0]) if pointer_ok(row) else 0
+        except (CheatError, OSError):
+            limit = 0
+        if limit <= 0:
+            return 0, 0
+        count = signed(self.mem.words(c + POISE_COUNT, 1)[0])       # goes a little below 0 while it recovers
+        return max(0, min(limit, limit - count)), limit
 
     def effect_list(self, c):
         """The special effects on the target: [(id, state, counter)]; poison and the like show up here."""
@@ -5473,6 +5497,7 @@ ACTIONS = (
     ("mp", "Infinite MP", "Player", ""),
     ("inf_items", "Infinite consumables and arrows", "Player", ""),
     ("no_wear", "Infinite durability", "Wear, status", ""),
+    ("poise", "Infinite poise", "Wear, status", ""),
     ("repair_right", "Repair right hand", "Wear, status", ""),
     ("break_right", "Break right hand", "Wear, status", ""),
     ("repair_left", "Repair left hand", "Wear, status", ""),
@@ -5539,7 +5564,7 @@ IN_LEVEL_ONLY = ("repair_right", "break_right", "repair_left", "break_left", "hp
                   "body_form", "skip_tutorial",
                   "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill",
                   "open_shop") + tuple(SERVICES)   # else: nothing happens
-CHECKS = ("speed", "freeze", "no_damage", "no_death", "stamina", "mp", "no_roll", "no_wear", "no_poison", "no_plague", "no_bleed",
+CHECKS = ("speed", "freeze", "no_damage", "no_death", "poise", "stamina", "mp", "no_roll", "no_wear", "no_poison", "no_plague", "no_bleed",
           "all_damage", "all_death", "ai_off", "one_hit", "new_ng", "new_items", "inf_items", "noclip", "start_pbwt", "start_pwwt", "tgt_freeze", "atk_repeat") + tuple(HITBOX_FLAGS)
 
 
@@ -5703,7 +5728,7 @@ class Engine:
 
     def state(self):
         c, e = self.cheats, self.extras
-        return {"no_damage": c.you[NO_DAMAGE], "no_death": c.you[NO_DEAD],
+        return {"no_damage": c.you[NO_DAMAGE], "no_death": c.you[NO_DEAD], "poise": c.you[NO_STAGGER],
                 "stamina": e.refill[STAMINA], "mp": e.refill[MP], "inf_items": self.infinite.want, "noclip": self.noclip.want,
                 "no_wear": self.durability.want, **{"no_" + name: on for name, on in self.immunity.want.items()},
                 "all_damage": c.all[NO_DAMAGE], "all_death": c.all[NO_DEAD],
@@ -5718,6 +5743,7 @@ class Engine:
         c, e = self.cheats, self.extras
         label = next(l for a, l, _, _ in ACTIONS if a == name)
         flags = {"no_damage": (c, c.you, NO_DAMAGE), "no_death": (c, c.you, NO_DEAD),
+                 "poise": (c, c.you, NO_STAGGER),
                  "all_damage": (c, c.all, NO_DAMAGE), "all_death": (c, c.all, NO_DEAD),
                  "stamina": (e, e.refill, STAMINA), "mp": (e, e.refill, MP),
                  "ai_off": (e, e.others, "ai"), "one_hit": (e, e.others, "kill"),
@@ -6605,7 +6631,7 @@ class Window:
         self.action_button(row, "hp_low").pack(side="left", padx=(8, 4))
         self.action_button(row, "hp_full").pack(side="left")
         line = 1
-        for action in ("no_damage", "no_death", "stamina", "mp", "inf_items", "no_wear", "no_roll", "one_hit"):
+        for action in ("no_damage", "no_death", "poise", "stamina", "mp", "inf_items", "no_wear", "no_roll", "one_hit"):
             self.action_row(frame, line, action)
             line += 1
         row = ttk.Frame(frame)
@@ -7545,7 +7571,11 @@ class Window:
                 shown.set(name.upper() if name in active else "")
             for name, (value, top) in info["bars"].items():
                 label = bars[name][0]
-                if name != "HP" and value >= IMMUNE:
+                if name == "Poise" and not top:
+                    label.set("Poise  never staggers" if top is None else "Poise  none: every hit staggers")
+                    self.set_bar(name, 1.0 if top is None else 0, bars)
+                    continue
+                if name in METERS and value >= IMMUNE:
                     label.set("%s  immune" % name)
                     self.set_bar(name, 1.0, bars)
                     continue
