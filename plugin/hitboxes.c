@@ -13,7 +13,7 @@
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "16"
+#define HITBOX_VERSION "17"
 
 #include <math.h>
 #include <string.h>
@@ -1361,7 +1361,23 @@ static void find_enemies(des_plugin_ctx* ctx, vec player, int sight)
     }
 }
 
-/* The game measures them flat, so each is a disc and not a sphere. */
+/* The game measures sounds flat, at any height: each is a column without a top or a bottom, and not a ball. Its lines end
+ * in dashes, not to look like a limit. */
+#define COLUMN_LINES    8
+#define COLUMNS         6             /* the newest sounds of a list have one: steps make a new one each */
+
+static void add_column(vec at, float r)
+{
+    static const float dash[][2] = {{0.0f, 3.0f}, {3.6f, 4.8f}, {5.6f, 6.2f}, {0.0f, -1.5f}, {-2.1f, -2.9f}};   /* heights */
+    at.y += FLOOR_LIFT;
+    for (int i = 0; i < COLUMN_LINES; i++) {
+        const float a = (float)i * 2.0f * PI / (float)COLUMN_LINES;
+        const vec foot = add(at, (vec){r * cosf(a), 0, r * sinf(a)});
+        for (unsigned k = 0; k < sizeof dash / sizeof dash[0]; k++)
+            add_line(add(foot, (vec){0, dash[k][0], 0}), add(foot, (vec){0, dash[k][1], 0}));
+    }
+}
+
 static void find_sounds(void)
 {
     const uint32_t man = follow(PP_AI_MAN);
@@ -1371,7 +1387,9 @@ static void find_sounds(void)
         for (uint32_t i = 0; i < n; i++) {
             const float r = rdf(sounds + i * SOUND_SIZE + 0x14);
             if (!(r > 0.0f && r < 1000.0f)) continue;
-            add_sector(rdv(sounds + i * SOUND_SIZE), (vec){1, 0, 0}, PI, r, 0);
+            const vec at = rdv(sounds + i * SOUND_SIZE);
+            add_sector(at, (vec){1, 0, 0}, PI, r, 0);
+            if (i + COLUMNS >= n) add_column(at, r);
         }
     }
 }
