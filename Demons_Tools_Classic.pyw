@@ -4819,7 +4819,7 @@ HITBOX_FLAGS = {"hit_chars": 1, "hit_attacks": 2, "hit_filled": 4,
                 "view_navmesh": 0x10, "view_paths": 0x20, "view_sight": 0x40, "view_sound": 0x80,
                 "hide_map": 0x100, "hide_objects": 0x200, "hide_chars": 0x400, "hide_effects": 0x800,
                 "view_areas": 0x1000,
-                "view_hurt": 0x2000}
+                "view_hurt": 0x2000, "view_3d": 0x8000}
 
 
 def soulbrandt_data_dir(game=None, env=os.environ):
@@ -5098,6 +5098,7 @@ ACTIONS = (
     ("view_paths", "Enemy paths", "Views", ""),
     ("view_sight", "Enemy sight", "Views", ""),
     ("view_sound", "Sound range", "Views", ""),
+    ("view_3d", "3D sight and sound", "Views", ""),
     ("hide_map", "Hide the map", "Views", ""),
     ("hide_objects", "Hide objects", "Views", ""),
     ("hide_chars", "Hide characters", "Views", ""),
@@ -6350,7 +6351,8 @@ class Window:
                                        ("view_sound", "Sound range"))),
                 ("HIDE", (("hide_map", "Map"), ("hide_objects", "Objects"), ("hide_chars", "Characters"),
                           ("hide_effects", "Effects"))),
-                ("LOOK", (("hit_through", "Show through walls"), ("hit_filled", "Filled hitboxes and navmesh")))), 1):
+                ("LOOK", (("hit_through", "Show through walls"), ("hit_filled", "Filled hitboxes and navmesh"),
+                          ("view_3d", "3D sight and sound")))), 1):
             box = ttk.LabelFrame(frame, text=title, padding=6)
             box.grid(row=row, column=0, sticky="ew", pady=(10, 0))
             box.columnconfigure(0, minsize=270)
