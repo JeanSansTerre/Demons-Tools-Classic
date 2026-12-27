@@ -84,8 +84,7 @@ again, and uses it to draw other things players never see. It needs Soulbrandt 0
 | Sound range | how far the noises heard by enemies carry, as a filled circle, while they last |
 | Hide map, objects, characters, effects | stops drawing them |
 | Filled hitboxes and navmesh | instead of lines only |
-| Seen through walls | nothing in front hides the shapes |
-| But not through characters | with the box above: bodies still hide the lines behind them (not for filled hitboxes) |
+| Show through walls | walls no longer hide the shapes; characters still hide the lines behind them, but not filled shapes |
 
 Soulbrandt keeps the game offline while a plugin is on.
 
