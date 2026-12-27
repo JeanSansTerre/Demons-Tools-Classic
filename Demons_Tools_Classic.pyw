@@ -4830,7 +4830,8 @@ HITBOX_SHARED = "Local\\DemonsToolsClassicHitboxes"      # memory shared with th
 HITBOX_FLAGS = {"hit_chars": 1, "hit_attacks": 2, "hit_filled": 4, "hit_through": 8,
                 "view_navmesh": 0x10, "view_paths": 0x20, "view_sight": 0x40, "view_sound": 0x80,
                 "hide_map": 0x100, "hide_objects": 0x200, "hide_chars": 0x400, "hide_effects": 0x800,
-                "view_areas": 0x1000}
+                "view_areas": 0x1000,
+                "view_hurt": 0x2000, "hit_bodies": 0x4000}
 
 
 def soulbrandt_data_dir(game=None, env=os.environ):
@@ -5101,8 +5102,10 @@ ACTIONS = (
     ("noclip", "No clip", "Utility", ""),
     ("hit_chars", "Hitboxes: characters", "Views", ""),
     ("hit_attacks", "Hitboxes: attacks", "Views", ""),
+    ("view_hurt", "Hurtboxes", "Views", ""),
     ("hit_filled", "Filled hitboxes and navmesh", "Views", ""),
     ("hit_through", "Views seen through walls", "Views", ""),
+    ("hit_bodies", "But not through characters", "Views", ""),
     ("view_navmesh", "Navmesh near you", "Views", ""),
     ("view_areas", "Event triggers near you", "Views", ""),
     ("view_paths", "Enemy paths", "Views", ""),
@@ -6355,13 +6358,14 @@ class Window:
         self.hitbox_text = tk.StringVar(value="")
         ttk.Label(setup, textvariable=self.hitbox_text, wraplength=380, justify="left").grid(row=0, column=1, sticky="w")
         for row, (title, ticks) in enumerate((
-                ("HITBOXES", (("hit_chars", "Characters"), ("hit_attacks", "Attacks"))),
+                ("HITBOXES", (("hit_chars", "Characters"), ("hit_attacks", "Attacks"), ("view_hurt", "Hurtboxes"))),
                 ("WORLD AND ENEMIES", (("view_navmesh", "Navmesh near you"), ("view_areas", "Event triggers near you"),
                                        ("view_paths", "Enemy paths"), ("view_sight", "Enemy sight"),
                                        ("view_sound", "Sound range"))),
                 ("HIDE", (("hide_map", "Map"), ("hide_objects", "Objects"), ("hide_chars", "Characters"),
                           ("hide_effects", "Effects"))),
-                ("LOOK", (("hit_filled", "Filled hitboxes and navmesh"), ("hit_through", "Seen through walls")))), 1):
+                ("LOOK", (("hit_through", "Seen through walls"), ("hit_bodies", "But not through characters"),
+                          ("hit_filled", "Filled hitboxes and navmesh")))), 1):
             box = ttk.LabelFrame(frame, text=title, padding=6)
             box.grid(row=row, column=0, sticky="ew", pady=(10, 0))
             box.columnconfigure(0, minsize=270)

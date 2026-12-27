@@ -77,6 +77,7 @@ again, and uses it to draw other things players never see. It needs Soulbrandt 0
 | Box | What it shows |
 |---|---|
 | Hitboxes: characters, attacks | the body the game uses for collisions (not the parts of it that can be hit), and each attack |
+| Hurtboxes | the parts of each body that attacks can hit, up to 30 m away |
 | Navmesh near you | the floor that enemies can walk on, up to 12 m around you |
 | Event triggers near you | the zones that the game's events watch, up to 40 m away |
 | Enemy paths | the way an enemy has worked out |
@@ -85,6 +86,7 @@ again, and uses it to draw other things players never see. It needs Soulbrandt 0
 | Hide map, objects, characters, effects | stops drawing them |
 | Filled hitboxes and navmesh | instead of lines only |
 | Seen through walls | nothing in front hides the shapes |
+| But not through characters | with the box above: bodies still hide the lines behind them (not for filled hitboxes) |
 
 Soulbrandt keeps the game offline while a plugin is on.
 
