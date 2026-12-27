@@ -1,5 +1,5 @@
 /* The map's collision: the walls and floors that stop characters, which the game's physics (Havok) keeps apart from what
- * is seen. Included by hitboxes.c, once.
+ * is seen. Included by demons_tools_classic.c, once.
  *
  * The physics world has a list of bodies that never move, and lists of others. Each has a layer, which says what it
  * collides with, and a shape. All shapes near the player are turned into triangles, and the nearest ones are drawn. */
@@ -459,9 +459,9 @@ static void find_solid(uint32_t world, vec at)
 static void report_solid(unsigned frames)
 {
     if (!s_solid_searches) return;
-    s_api->log("hitboxes", "map collision: most %u triangles, %u lines drawn, %u bodies in the last search; %u searches, %.2f ms a frame",
+    s_api->log("demons_tools_classic", "map collision: most %u triangles, %u lines drawn, %u bodies in the last search; %u searches, %.2f ms a frame",
                s_solid_most, s_most_lines[VIEW_SOLID] / 2, s_solid_bodies, s_solid_searches, s_solid_ms / frames);
-    s_api->log("hitboxes", "map collision: kinds %08X, not known %08X, layers %08X, the last within %.1f m", s_solid_kinds,
+    s_api->log("demons_tools_classic", "map collision: kinds %08X, not known %08X, layers %08X, the last within %.1f m", s_solid_kinds,
                s_solid_unknown, s_solid_layers, s_solid.reach);
     s_solid_searches = s_solid_most = 0;
     s_solid_ms = 0.0;

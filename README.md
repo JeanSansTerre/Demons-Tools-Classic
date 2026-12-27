@@ -76,11 +76,11 @@ anywhere. These are the game's own menus: you pay as usual, and close them with 
 
 ## Hidden views in the game
 
-The game still has the code its developers used to draw hitboxes. A small plugin (`plugin/hitboxes.c`) makes it run
+The game still has the code its developers used to draw hitboxes. A small plugin (`plugin/demons_tools_classic.c`) makes it run
 again, and uses it to draw other things players never see. It needs Soulbrandt 0.2.2 or newer, on Windows.
 
 1. On the **Settings** tab, under **Game mod**, press **Install** while the game is closed.
-2. Start Soulbrandt, open **Mods** (F1), choose `hitboxes.dll` under **Plugins**, then **I trust it** and
+2. Start Soulbrandt, open **Mods** (F1), choose `demons_tools_classic.dll` under **Plugins**, then **I trust it** and
    **Restart now**. Soulbrandt asks this for every plugin, and the app never answers for you.
 3. On the **Debug** tab, tick what you want to see. Each box has its own hotkey on the **Hotkeys** tab. Nothing shows until you tick it, and
    closing the app hides everything again.
@@ -121,7 +121,8 @@ repeated.
 Soulbrandt keeps the game offline while a plugin is on.
 
 When an update of the app brings a new version of the plugin, the app installs it by itself once the game is closed, and
-Soulbrandt asks you to allow the changed file again. **Remove** takes everything away.
+Soulbrandt asks you to allow the changed file again. **Remove** takes everything away. In early test builds the file was
+called `hitboxes.dll`: the app replaces it with the new one, so that the game never loads both.
 
 The app adds the plugin to Soulbrandt's mod profile (`mods\soulbrandt.me3`) and leaves your own mods as they are. If you
 had no profile, it makes one with the mods you have on: Soulbrandt's Mods window then shows them but can't change them
@@ -166,12 +167,12 @@ downloads that exe.
 `1.0.1 test 12`. To try a branch before merging it, run the same workflow on that branch without **release** ticked.
 Pull requests only check that the exe builds.
 
-**The plugin for the hidden views:** `plugin/hitboxes.dll` is built from `plugin/hitboxes.c`, `plugin/collision.h` and `plugin/attacks.h` and kept in the repository, because
+**The plugin for the hidden views:** `plugin/demons_tools_classic.dll` is built from `plugin/demons_tools_classic.c`, `plugin/collision.h` and `plugin/attacks.h` and kept in the repository, because
 players have to allow the file again each time it changes. After changing the source, build it again with MinGW-w64, in
 the `plugin` folder:
 
 ```
-x86_64-w64-mingw32-gcc -std=gnu11 -Wall -Wextra -O2 -shared -static-libgcc -s -Wl,--dynamicbase,--nxcompat,--no-insert-timestamp -o hitboxes.dll hitboxes.c
+x86_64-w64-mingw32-gcc -std=gnu11 -Wall -Wextra -O2 -shared -static-libgcc -s -Wl,--dynamicbase,--nxcompat,--no-insert-timestamp -o demons_tools_classic.dll demons_tools_classic.c
 ```
 
 To build the exe yourself, double-click `build_exe.bat` on Windows. It installs PyInstaller and writes

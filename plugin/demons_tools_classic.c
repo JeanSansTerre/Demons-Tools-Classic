@@ -17,7 +17,7 @@
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "22"
+#define HITBOX_VERSION "23"
 
 #include <math.h>
 #include <string.h>
@@ -302,7 +302,7 @@ static int room(uint32_t buffer, uint32_t need)
     const uint32_t next = rd(buffer + 8), start = rd(buffer + 0xC), size = rd(buffer + 0x10);
     if (!start || next < start || next - start > size) return 0;
     if (size - (next - start) >= need) return 1;
-    if (!s_logged_full++) s_api->log("hitboxes", "too many shapes for one frame: some are left out");
+    if (!s_logged_full++) s_api->log("demons_tools_classic", "too many shapes for one frame: some are left out");
     return 0;
 }
 
@@ -413,7 +413,7 @@ static void show_layer(des_plugin_ctx* ctx, uint32_t gfx, uint32_t layer, uint32
     const uint32_t color = rd(device + DEVICE_COLOR), depth = rd(device + DEVICE_DEPTH);
     const uint32_t drawable = rd(layer + LAYER_DRAWABLE), handle = rd(layer + LAYER_CAMERA);
     if (!s_logged_layer++)
-        s_api->log("hitboxes", "layer: commands %08X, list %08X, colour %08X, depth %08X, drawable %08X, camera %08X",
+        s_api->log("demons_tools_classic", "layer: commands %08X, list %08X, colour %08X, depth %08X, drawable %08X, camera %08X",
                    cmds, frame, color, depth, drawable, handle);
     if (!readable(cmds, 0x14) || !frame || !color || !drawable || !handle) return;
 
@@ -494,7 +494,7 @@ static void get_wire(des_plugin_ctx* ctx)
         r[2] = toc;
     }
     if (block && readable(block, WIRE_SIZE + RAY_SIZE)) s_wire = block;
-    s_api->log("hitboxes", "wireframe: %s (%08X)", s_wire ? "ready" : "no memory for it, filled shapes instead", block);
+    s_api->log("demons_tools_classic", "wireframe: %s (%08X)", s_wire ? "ready" : "no memory for it, filled shapes instead", block);
 }
 
 static double now_ms(void)
@@ -1196,7 +1196,7 @@ static void report_rays(void)
     static unsigned reports;
     s_ray_ms *= 0.5, s_ray_ms_of *= 0.5;
     if (!s_rays || reports >= 20 || now_ms() - last < 30000.0) return;
-    s_api->log("hitboxes", "rays: %u, %u hit something, %.4f ms each; world %08X", s_rays, s_rays_hit, s_rays_ms / s_rays,
+    s_api->log("demons_tools_classic", "rays: %u, %u hit something, %.4f ms each; world %08X", s_rays, s_rays_hit, s_rays_ms / s_rays,
                ray_world());
     last = now_ms();
     reports++;
@@ -1213,7 +1213,7 @@ static void report_sight(uint32_t params)
         if (seen[i] == params) return;
     if (count == sizeof seen / sizeof seen[0]) return;
     seen[count++] = params;
-    s_api->log("hitboxes", "an enemy sees %g m far, %g degrees up and down, %g to each side; %g m all around",
+    s_api->log("demons_tools_classic", "an enemy sees %g m far, %g degrees up and down, %g to each side; %g m all around",
                rdf(params + 0x20), rdf(params + 0x24), rdf(params + 0x28), rdf(params + 0x38));
 }
 
@@ -2115,27 +2115,27 @@ static void report(double ms)
     if (s_attacks > s_most_attacks) s_most_attacks = s_attacks;
     if (s_bodies > s_most_bodies) s_most_bodies = s_bodies;
     if (++frames < 600) return;
-    s_api->log("hitboxes", "most: %u attacks, %u characters; %.2f ms a frame; %u looks set, %u missed; "
+    s_api->log("demons_tools_classic", "most: %u attacks, %u characters; %.2f ms a frame; %u looks set, %u missed; "
                "%u wireframes, %u without, %.2f ms a frame",
                s_most_attacks, s_most_bodies, total / frames, s_filled, s_missed, s_wired, s_unwired,
                s_wire_ms / frames);
-    s_api->log("hitboxes", "views: %u drawn; most points: navmesh %u, areas %u, paths %u, sight %u, sounds %u", s_carried,
+    s_api->log("demons_tools_classic", "views: %u drawn; most points: navmesh %u, areas %u, paths %u, sight %u, sounds %u", s_carried,
                s_most_lines[VIEW_NAVMESH], s_most_lines[VIEW_AREAS], s_most_lines[VIEW_PATHS],
                s_most_lines[VIEW_SIGHT], s_most_lines[VIEW_SOUND]);
-    s_api->log("hitboxes", "hurtboxes: %u drawn, %u of another shape (the last: %u); most points %u", s_parts, s_other_parts,
+    s_api->log("demons_tools_classic", "hurtboxes: %u drawn, %u of another shape (the last: %u); most points %u", s_parts, s_other_parts,
                s_other_kind, s_most_lines[VIEW_HURT]);
     report_solid(frames);
-    if (s_cut) s_api->log("hitboxes", "too much for one frame: %u shapes left out", s_cut);
+    if (s_cut) s_api->log("demons_tools_classic", "too much for one frame: %u shapes left out", s_cut);
     s_cut = 0;
     s_carried = 0;
     s_parts = s_other_parts = 0;
     memset(s_most_lines, 0, sizeof s_most_lines);
     if (readable(s_player, BODY_SIZE))
-        s_api->log("hitboxes", "the player: at %g %g %g, height %g, radius %g", rdf(s_player + BODY_POSITION),
+        s_api->log("demons_tools_classic", "the player: at %g %g %g, height %g, radius %g", rdf(s_player + BODY_POSITION),
                    rdf(s_player + BODY_POSITION + 4), rdf(s_player + BODY_POSITION + 8), rdf(s_player + BODY_HEIGHT),
                    rdf(s_player + BODY_RADIUS));
     else
-        s_api->log("hitboxes", "the player: not found");
+        s_api->log("demons_tools_classic", "the player: not found");
     s_most_attacks = s_most_bodies = s_filled = s_missed = 0;
     s_wired = s_unwired = 0;
     s_wire_ms = 0.0;
@@ -2166,7 +2166,7 @@ static void submit(des_plugin_ctx* ctx)
             get_wire(ctx);
             if (s_wire && !s_wired && s_unwired > 200) {   /* it doesn't work here: better filled than nothing */
                 s_wire = 0;
-                s_api->log("hitboxes", "the wireframes could not be made: filled shapes instead");
+                s_api->log("demons_tools_classic", "the wireframes could not be made: filled shapes instead");
             }
             const int wire = s_wire && !s_show_filled;
             const uint32_t body = begin_views(ctx, layer, buffer);
@@ -2231,7 +2231,7 @@ static void every_frame(void* user)
     s_show_filled = (wanted & SHOW_FILLED) != 0;
     s_see_through = (wanted & SEE_THROUGH) != 0;
     s_bodies_hide = s_see_through && (wanted & BODIES_HIDE) && s_set_state != 0;
-    s_api->log("hitboxes", "wanted %04X: characters %s, attacks %s, %s, %s", wanted, s_show_characters ? "shown" : "hidden",
+    s_api->log("demons_tools_classic", "wanted %04X: characters %s, attacks %s, %s, %s", wanted, s_show_characters ? "shown" : "hidden",
                s_show_attacks ? "shown" : "hidden", s_show_filled ? "filled" : "wireframe",
                s_bodies_hide ? "seen through walls but not characters" : s_see_through ? "seen through everything"
                                                                                       : "hidden by walls");
@@ -2242,7 +2242,7 @@ EXPORT int des_plugin_init(const des_plugin_api* api)
     if (api->version < 1 || api->size < sizeof(des_plugin_api)) return 1;
     s_api = api;
     if (strcmp(api->disc, "BLUS30443") != 0) {
-        api->log("hitboxes", "only for the US disc (BLUS30443), not %s", api->disc);
+        api->log("demons_tools_classic", "only for the US disc (BLUS30443), not %s", api->disc);
         return 1;
     }
     const des_game_fn cams = api->find(FN_CAMERAS), out = api->find(FN_SUBMIT);
@@ -2254,11 +2254,11 @@ EXPORT int des_plugin_init(const des_plugin_api* api)
     s_ray = api->find(FN_RAY);               /* without it, walls don't cut what enemies see */
     s_set_state = api->find(FN_SET_STATE);   /* without it, characters don't hide what shows through walls */
     if (!cams || !out || !s_draw_attack || !s_draw_body || !s_send_camera || !s_cmd_begin || !s_cmd_end) {
-        api->log("hitboxes", "the game's drawing code was not found: not used");
+        api->log("demons_tools_classic", "the game's drawing code was not found: not used");
         return 1;
     }
     if (api->hook(cams, cameras, &s_cameras) != 0 || api->hook(out, submit, &s_submit) != 0) {
-        api->log("hitboxes", "the hooks failed: not used");
+        api->log("demons_tools_classic", "the hooks failed: not used");
         return 1;
     }
     /* Without these, the shapes are filled. */
@@ -2268,9 +2268,9 @@ EXPORT int des_plugin_init(const des_plugin_api* api)
         api->hook(cap, capsule, &s_capsule) == 0 && api->hook(lines, outline, &s_outline) == 0)
         s_draw_user = user;
     else
-        api->log("hitboxes", "no wireframe: the shapes will be filled");
+        api->log("demons_tools_classic", "no wireframe: the shapes will be filled");
     api->on_frame(every_frame, 0);
-    api->log("hitboxes", open_shared() ? "version " HITBOX_VERSION " ready: Demon's Tools Classic chooses what it shows"
+    api->log("demons_tools_classic", open_shared() ? "version " HITBOX_VERSION " ready: Demon's Tools Classic chooses what it shows"
                                        : "version " HITBOX_VERSION ": the app can't reach it, so nothing will show");
     attacks_init();
     return 0;
