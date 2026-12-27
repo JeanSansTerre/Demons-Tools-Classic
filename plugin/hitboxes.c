@@ -13,7 +13,7 @@
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "13"
+#define HITBOX_VERSION "14"
 
 #include <math.h>
 #include <string.h>
@@ -40,6 +40,11 @@
 #define FN_CAPSULE      0x000A1850u   /* the same: two caps and a cylinder */
 #define FN_OUTLINE      0x000AB230u   /* (mesh, view): the mesh's lines */
 #define FN_SET_STATE    0x000B80A0u   /* (STATE_..., value): for the draws after it, until it is set again */
+/* (world, ray, result): the nearest thing in the ray's way. The game goes there by a jump at 0x12280, which `find` can't
+ * give in a form to call: the jump is only carried out by the code that called it. So this is where it leads, and RAY_TOC
+ * is what the jump adds to r2. */
+#define FN_RAY          0x011BB590u
+#define RAY_TOC         0x1EB6Cu
 #define FN_DRAW_USER    0x00CF8CB8u   /* (view, kind, first vertex, last, indices, their address, 0, vertices, stride) */
 
 #define DRAWER_VIEW     0x08u
@@ -64,6 +69,7 @@
 #define WIRE_VERTICES   1024u
 #define WIRE_INDICES    3072u
 #define WIRE_SIZE       (WIRE_VERTICES * VERTEX_SIZE + WIRE_INDICES * 2)
+#define RAY_SIZE        0x90u         /* after them: a ray (0x30 bytes) and its result, for the game's thread */
 
 /* Pointers to the game's managers, and what is in them. */
 #define PP_DAMAGE_MAN   0x01B40808u
@@ -157,7 +163,7 @@
 
 static const des_plugin_api* s_api;
 static uint32_t s_wanted;
-static unsigned s_most_lines[11];          /* of each view, for the log */
+static unsigned s_most_lines[13];          /* of each view, for the log */
 static des_game_fn s_cameras, s_submit;   /* the hooked functions' own code */
 static des_game_fn s_draw_attack, s_draw_body, s_send_camera, s_cmd_begin, s_cmd_end;
 static uint32_t s_cams;                   /* this frame's cameras; 0 outside the world (menus, loading) */
@@ -174,6 +180,7 @@ static des_game_fn s_sphere, s_capsule, s_outline, s_draw_user;   /* s_draw_user
 static volatile uint32_t s_heap, s_wire;
 static uint32_t s_drawer;                 /* the shape being drawn; 0 outside one of ours */
 static unsigned s_carrying;              /* meshes of this shape seen so far, when it carries a view */
+static volatile uint32_t s_attack_strips = 1;   /* draw one line of each attack in so many: more when there are many */
 static volatile unsigned s_wired, s_unwired;
 static volatile double s_wire_ms;
 
@@ -293,11 +300,28 @@ static int room(uint32_t buffer, uint32_t need)
     return 0;
 }
 
+/* What one frame may send to the renderer, in bytes. Its output buffer is about 6 MB, shared with the game's own
+ * picture, and Soulbrandt stops the renderer for good when it waits too long for room there: too many shapes at once
+ * froze the game. What is nearest to the player goes first, and the rest is left out. */
+#define FRAME_BYTES     (256 * 1024)
+#define ATTACK_LINES    (23 * 1024)   /* an attack's shape, measured: as lines, all of them, and filled */
+#define ATTACK_FILLED   (29 * 1024)
+
+static int s_left;                        /* of FRAME_BYTES */
+static unsigned s_cut;                    /* shapes left out, for the log */
+
 static int draw_attack(des_plugin_ctx* ctx, uint32_t buffer, uint32_t attack)
 {
     if (!readable(attack, ATK_SIZE) || !readable(rd(attack + ATK_SHAPE), 0x40)) return 1;
     if (rd(attack + ATK_OWNER) == 0xFFFFFFFFu) return 1;
     if (!room(buffer, ROOM_ATTACK)) return 0;
+    const int lines = s_wire && !s_show_filled;
+    const int bytes = lines ? ATTACK_LINES / (int)s_attack_strips * (s_bodies_hide ? 2 : 1) : ATTACK_FILLED;
+    if (bytes > s_left) {
+        s_cut++;
+        return 0;
+    }
+    s_left -= bytes;
     s_attacks++;
     call_game(ctx, s_draw_attack, attack, 0, 0);
     return 1;
@@ -349,26 +373,6 @@ static uint32_t body_of(uint32_t chr)
     if (!readable(chr, CHR_PHYSICS + 4)) return 0;
     const uint32_t physics = rd(chr + CHR_PHYSICS);
     return readable(physics, PHYSICS_BODY + 4) ? rd(physics + PHYSICS_BODY) : 0;
-}
-
-/* The player's character is not in the area's list. */
-static void draw_characters(des_plugin_ctx* ctx, uint32_t buffer)
-{
-    if (!readable(PP_CHR_MAN, 4)) return;
-    const uint32_t man = rd(PP_CHR_MAN);
-    if (!readable(man, CM_PLAYER + 4)) return;
-
-    const uint32_t player = rd(man + CM_PLAYER);
-    s_player = body_of(player);
-    if (s_player && !draw_body(ctx, buffer, s_player)) return;
-
-    const uint32_t array = rd(man + CM_ARRAY), count = rd(man + CM_COUNT);
-    if (!count || count > MAX_CHRS || !readable(array, count * 4)) return;
-    for (uint32_t i = 0; i < count; i++) {
-        const uint32_t chr = rd(array + i * 4);
-        const uint32_t body = chr == player ? 0 : body_of(chr);
-        if (body && !draw_body(ctx, buffer, body)) return;
-    }
 }
 
 /* One command for the frame's list: `op` and its values. */
@@ -479,10 +483,10 @@ static void get_wire(des_plugin_ctx* ctx)
         uint64_t* const r = s_api->gpr(ctx);
         const uint64_t toc = r[2];
         r[2] = rd(entry + 4);
-        block = call_game(ctx, alloc, heap, WIRE_SIZE, 0x10);
+        block = call_game(ctx, alloc, heap, WIRE_SIZE + RAY_SIZE, 0x10);
         r[2] = toc;
     }
-    if (block && readable(block, WIRE_SIZE)) s_wire = block;
+    if (block && readable(block, WIRE_SIZE + RAY_SIZE)) s_wire = block;
     s_api->log("hitboxes", "wireframe: %s (%08X)", s_wire ? "ready" : "no memory for it, filled shapes instead", block);
 }
 
@@ -553,7 +557,9 @@ static uint32_t make_wire(uint32_t mesh, uint32_t view, uint32_t* vertices_made)
     const float width = rdf(rd(s_drawer + DRAWER_STATE) + 0x2C) > 0.95f ? 2.6f : 1.5f;
     const float half = width / 1080.0f / zoom;
     const float size = sqrtf(dot(x, x)) * zoom * 540.0f / sqrtf(dot(sub(at, eye), sub(at, eye)) + 0.01f);
-    const uint32_t every = size > 45.0f ? 1 : size > 18.0f ? 2 : 3;
+    const uint32_t many = s_attack_strips;
+    uint32_t every = size > 45.0f ? 1 : size > 18.0f ? 2 : 3;
+    if (every < many) every = many;
 
     uint32_t v = 0, n = 0, strip = 0;
     for (uint32_t i = 0; i < count; strip++) {
@@ -746,12 +752,20 @@ static void draw_lines(des_plugin_ctx* ctx, uint32_t view, uint32_t vertices, ui
 
 /* A view's fill comes right after its lines. */
 enum { VIEW_NAVMESH, VIEW_NAVMESH_FILL, VIEW_AREAS, VIEW_PATHS, VIEW_SIGHT, VIEW_SIGHT_FILL, VIEW_SOUND, VIEW_SOUND_FILL,
-       VIEW_HURT, VIEW_HURT_FILL, VIEW_MARK, VIEWS };   /* VIEW_MARK: where characters are, drawn first and never seen */
+       VIEW_HURT, VIEW_HURT_FILL, VIEW_BODY, VIEW_BODY_FILL, VIEW_MARK, VIEWS };
+/* VIEW_BODY: the characters' own capsules. VIEW_MARK: where characters are, drawn first and never seen. */
 static const float s_view_rgb[VIEWS][3] = {
     {0.1f, 0.9f, 0.9f}, {0.1f, 0.6f, 0.9f}, {1.0f, 1.0f, 1.0f}, {0.3f, 1.0f, 0.2f}, {1.0f, 0.3f, 0.9f}, {1.0f, 0.3f, 0.9f},
-    {1.0f, 0.55f, 0.1f}, {1.0f, 0.55f, 0.1f}, {0.1f, 0.1f, 0.9f}, {0.1f, 0.1f, 0.9f}, {0.0f, 0.0f, 0.0f}};
+    {1.0f, 0.55f, 0.1f}, {1.0f, 0.55f, 0.1f}, {0.1f, 0.1f, 0.9f}, {0.1f, 0.1f, 0.9f}, {1.0f, 0.85f, 0.15f},
+    {0.1f, 0.45f, 1.0f}, {0.0f, 0.0f, 0.0f}};
 /* How solid each is. Lines and fills must stay further apart than all the steps below together. */
-static const float s_view_alpha[VIEWS] = {0.80f, 0.25f, 0.80f, 0.80f, 0.80f, 0.12f, 0.80f, 0.16f, 0.80f, 0.20f, 0.40f};
+static const float s_view_alpha[VIEWS] = {0.80f, 0.25f, 0.80f, 0.80f, 0.80f, 0.12f, 0.80f, 0.16f, 0.80f, 0.20f, 0.80f, 0.30f, 0.40f};
+
+#define NAV_BYTES       (112 * 1024)  /* the navmesh's part of it: it comes closer rather than take more */
+#define POINT_BYTES     (2 * (int)VERTEX_SIZE)
+#define SEGMENT_BYTES   24
+#define FILL_BYTES      32            /* a capsule's: its triangles share their corners */
+#define NAV_FILL_BYTES  108           /* the navmesh's: they may not */
 
 #define CHR_PARTS       0x14u         /* in its physics -> +0x1C: the body parts, +8 where and +0xC how many */
 #define PART_SHAPE      0x10u
@@ -760,23 +774,23 @@ static const float s_view_alpha[VIEWS] = {0.80f, 0.25f, 0.80f, 0.80f, 0.80f, 0.1
 #define PART_BODY_SIZE  0x120u
 #define SHAPE_KIND      0x0Cu         /* 2: sphere, 6: capsule; +0x10 its radius, +0x20 and +0x30 a capsule's ends */
 #define MAX_PARTS       128u
-#define HURT_NEAR       30.0f
+#define HURT_NEAR       20.0f
 
 #define NAV_NEAR        12.0f         /* metres around the player */
 #define NAV_HEIGHT      5.0f          /* and above or below */
 #define AREAS_NEAR      40.0f
 #define ENEMIES_NEAR    60.0f
-#define VIEW_LINES      12000u         /* the most for one view */
+#define VIEW_POINTS     8000u         /* the most for one view */
 #define VIEW_FILLS      4000u
 #define FRAMES          4u            /* the renderer is at most this far behind the game's thread */
 #define ALPHA_STEP      0.0005f       /* a carrier's alpha: its view's, and a step for each view and frame, too small to see */
 #define PI              3.14159265f
 
-typedef struct { vec a, b; } line_t;
 typedef struct { vec p[3]; } fill_t;
 typedef struct {
-    unsigned lines, fills;
-    line_t line[VIEW_LINES];
+    unsigned points, fills;
+    vec point[VIEW_POINTS];               /* lines, joined where one starts at the last one's end */
+    uint8_t first[VIEW_POINTS];           /* 1: a new line starts here */
     fill_t fill[VIEW_FILLS];
 } view_t;
 
@@ -785,20 +799,40 @@ static view_t* s_view;                    /* the one being filled */
 static unsigned s_frame;                  /* which of s_views this frame fills */
 static unsigned s_parts, s_other_parts, s_other_kind;   /* body parts drawn, and ones of a shape not known, for the log */
 static volatile unsigned s_carried;
+static float s_nav_near;
+static int s_fill_bytes = FILL_BYTES;
 
 static vec add(vec a, vec b) { return (vec){a.x + b.x, a.y + b.y, a.z + b.z}; }
 static vec mul(vec a, float f) { return (vec){a.x * f, a.y * f, a.z * f}; }
 static int sound_vec(vec a) { return fabsf(a.x) < 1e5f && fabsf(a.y) < 1e5f && fabsf(a.z) < 1e5f; }
 
+static int same(vec a, vec b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+
+/* Takes a shape's bytes from the frame's; 0 when there are not enough left. Marked bodies make every shape go twice. */
+static int spend(int bytes)
+{
+    if (s_bodies_hide && s_view != &s_views[s_frame][VIEW_MARK]) bytes *= 2;
+    if (bytes > s_left) {
+        s_cut++;
+        return 0;
+    }
+    s_left -= bytes;
+    return 1;
+}
+
 static void add_line(vec a, vec b)
 {
-    if (s_view->lines == VIEW_LINES || !sound_vec(a) || !sound_vec(b)) return;
-    s_view->line[s_view->lines++] = (line_t){a, b};
+    const unsigned n = s_view->points;
+    const int joined = n && same(s_view->point[n - 1], a);
+    if (n + 2 > VIEW_POINTS || !sound_vec(a) || !sound_vec(b)) return;
+    if (!spend((joined ? 1 : 2) * POINT_BYTES + SEGMENT_BYTES)) return;
+    if (!joined) s_view->point[n] = a, s_view->first[n] = 1, s_view->points++;
+    s_view->point[s_view->points] = b, s_view->first[s_view->points] = 0, s_view->points++;
 }
 
 static void add_fill(vec a, vec b, vec c)
 {
-    if (s_view->fills == VIEW_FILLS || !sound_vec(a) || !sound_vec(b) || !sound_vec(c)) return;
+    if (s_view->fills == VIEW_FILLS || !sound_vec(a) || !sound_vec(b) || !sound_vec(c) || !spend(s_fill_bytes)) return;
     s_view->fill[s_view->fills++] = (fill_t){{a, b, c}};
 }
 
@@ -824,16 +858,25 @@ static void add_sphere(vec at, float r)
 
 #define FLOOR_LIFT      0.3f          /* flat shapes lie this far above the feet, for the floor not to hide them */
 
-/* Part of a flat disc, filled: `half` radians to each side of `front`. The fill goes to the view after this one. */
-static void add_sector(vec at, vec front, float half, float r)
+#define SECTOR_STEPS    32
+
+/* Which way a sector's edge goes at one of its steps, from 0 to SECTOR_STEPS. */
+static vec sector_way(vec front, float half, int step)
+{
+    const float a = (half > PI - 0.01f ? PI : half) * ((float)step * 2.0f / (float)SECTOR_STEPS - 1.0f);
+    const vec right = {front.z, 0, -front.x};
+    return add(mul(front, cosf(a)), mul(right, sinf(a)));
+}
+
+/* Part of a flat disc, filled: `half` radians to each side of `front`. `reach`: how far it goes at each step, when not
+ * `r` everywhere. The fill goes to the view after this one. */
+static void add_sector(vec at, vec front, float half, float r, const float* reach)
 {
     const int whole = half > PI - 0.01f;
-    const vec right = {front.z, 0, -front.x};
     at.y += FLOOR_LIFT;
     vec was = at;
-    for (int i = 0; i <= 32; i++) {
-        const float a = (whole ? PI : half) * ((float)i / 16.0f - 1.0f);
-        const vec p = add(at, add(mul(front, r * cosf(a)), mul(right, r * sinf(a))));
+    for (int i = 0; i <= SECTOR_STEPS; i++) {
+        const vec p = add(at, mul(sector_way(front, half, i), reach ? reach[i] : r));
         if (i || !whole) add_line(was, p);
         if (i) {
             s_view++;
@@ -895,7 +938,7 @@ static int near_box(const vec p[3], vec at)
     const float lo_y = fminf(p[0].y, fminf(p[1].y, p[2].y)), hi_y = fmaxf(p[0].y, fmaxf(p[1].y, p[2].y));
     const float lo_z = fminf(p[0].z, fminf(p[1].z, p[2].z)), hi_z = fmaxf(p[0].z, fmaxf(p[1].z, p[2].z));
     const float x = fmaxf(fmaxf(lo_x - at.x, at.x - hi_x), 0.0f), z = fmaxf(fmaxf(lo_z - at.z, at.z - hi_z), 0.0f);
-    return x * x + z * z < NAV_NEAR * NAV_NEAR && lo_y - at.y < NAV_HEIGHT && at.y - hi_y < NAV_HEIGHT;
+    return x * x + z * z < s_nav_near * s_nav_near && lo_y - at.y < NAV_HEIGHT && at.y - hi_y < NAV_HEIGHT;
 }
 
 /* Whether a triangle's side c was drawn with the neighbour that shares it. */
@@ -916,47 +959,73 @@ static int drawn_before(const nav_t* n, uint32_t i, uint32_t c, vec at)
     return 0;
 }
 
-/* The navmesh around the player. The game's own view of all of it can run out of memory; this has a fixed size. Looking
- * through every triangle takes a while, so what was found is kept until the player has moved. */
-static void find_navmesh(vec at)
+static void scan_navmesh(vec at)
 {
-    static view_t kept;
-    static vec was;
-    static unsigned age;
-    view_t* const out = s_view;
-    const vec moved = sub(at, was);
-    if (age && age < 60 && dot(moved, moved) < 1.0f) {
-        age++;
-    } else {
-        s_view = &kept;
-        kept.lines = kept.fills = 0;
-        was = at, age = 1;
-        uint32_t map = 0, n;
-        n = list_of(follow(PP_NAV_MAN) + 4, 4, 256, &map);
-        for (uint32_t i = 0; i < n; i++) {
-            const uint32_t m = rd(map + i * 4);
-            if (!readable(m, 0x34)) continue;
-            const uint32_t parts = rd(m + MAP_PARTS), count = rd(m + MAP_PART_COUNT);
-            if (count > 4096 || !readable(parts, count * PART_SIZE)) continue;
-            for (uint32_t k = 0; k < count; k++) {
-                nav_t nav;
-                if (!open_nav(rd(parts + k * PART_SIZE + PART_MESH), &nav)) continue;
-                for (uint32_t t = 0; t < nav.count; t++) {
-                    vec p[3];
-                    if (!nav_triangle(&nav, t, p) || !near_box(p, at)) continue;
-                    for (int c = 0; c < 3; c++) p[c].y += 0.1f;   /* just above the floor it lies on */
-                    add_fill(p[0], p[1], p[2]);
-                    for (uint32_t c = 0; c < 3; c++)
-                        if (!drawn_before(&nav, t, c, at)) add_line(p[c], p[(c + 1) % 3]);
-                }
+    uint32_t map = 0;
+    const uint32_t n = list_of(follow(PP_NAV_MAN) + 4, 4, 256, &map);
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t m = rd(map + i * 4);
+        if (!readable(m, 0x34)) continue;
+        const uint32_t parts = rd(m + MAP_PARTS), count = rd(m + MAP_PART_COUNT);
+        if (count > 4096 || !readable(parts, count * PART_SIZE)) continue;
+        for (uint32_t k = 0; k < count; k++) {
+            nav_t nav;
+            if (!open_nav(rd(parts + k * PART_SIZE + PART_MESH), &nav)) continue;
+            for (uint32_t t = 0; t < nav.count; t++) {
+                vec p[3];
+                if (!nav_triangle(&nav, t, p) || !near_box(p, at)) continue;
+                for (int c = 0; c < 3; c++) p[c].y += 0.1f;   /* just above the floor it lies on */
+                if (s_show_filled) add_fill(p[0], p[1], p[2]);
+                for (uint32_t c = 0; c < 3; c++)
+                    if (!drawn_before(&nav, t, c, at)) add_line(p[c], p[(c + 1) % 3]);
             }
         }
     }
-    out->lines = kept.lines;
-    memcpy(out->line, kept.line, kept.lines * sizeof(line_t));
-    out[VIEW_NAVMESH_FILL - VIEW_NAVMESH].fills = kept.fills;
-    memcpy(out[VIEW_NAVMESH_FILL - VIEW_NAVMESH].fill, kept.fill, kept.fills * sizeof(fill_t));
+}
+
+/* The navmesh around the player. The game's own view of all of it can run out of memory; this one has a fixed size, and
+ * comes closer where there is too much of it. Looking through every triangle takes a while, so what was found is kept
+ * until the player has moved. */
+static void find_navmesh(vec at)
+{
+    static view_t kept;
+    static int cost;
+    static vec was;
+    static unsigned age;
+    static int look;
+    view_t* const out = s_view;
+    const vec moved = sub(at, was);
+    const int left = s_left;
+    if (age && age < 60 && dot(moved, moved) < 1.0f && look == (s_bodies_hide | s_show_filled << 1)) {
+        age++;
+    } else {
+        s_view = &kept;
+        was = at, age = 1, look = s_bodies_hide | s_show_filled << 1;
+        for (s_nav_near = NAV_NEAR; s_nav_near > 2.0f; s_nav_near *= 0.75f) {
+            const unsigned cuts = s_cut;
+            kept.points = kept.fills = 0;
+            s_left = NAV_BYTES;
+            s_fill_bytes = NAV_FILL_BYTES;
+            scan_navmesh(at);
+            s_fill_bytes = FILL_BYTES;
+            cost = NAV_BYTES - s_left;
+            if (s_cut == cuts) break;
+            s_cut = cuts;
+        }
+    }
     s_view = out;
+    s_left = left;
+    if (cost > s_left) {
+        s_cut++;
+        return;
+    }
+    s_left -= cost;
+    out->points = kept.points;
+    memcpy(out->point, kept.point, kept.points * sizeof(vec));
+    memcpy(out->first, kept.first, kept.points);
+    view_t* const fill = out + (VIEW_NAVMESH_FILL - VIEW_NAVMESH);
+    fill->fills = s_show_filled ? kept.fills : 0;
+    memcpy(fill->fill, kept.fill, fill->fills * sizeof(fill_t));
 }
 
 /* An area's rotation, in radians, as the game applies it: around z, then x, then y, with z's angle for x too. */
@@ -999,12 +1068,9 @@ static void add_area(uint32_t entry, vec player)
         const vec up = turned((vec){0, size[2], 0}, turn);
         vec c[4] = {{-x, 0, -z}, {x, 0, -z}, {x, 0, z}, {-x, 0, z}};
         for (int i = 0; i < 4; i++) c[i] = add(at, turned(c[i], turn));
-        for (int i = 0; i < 4; i++) {
-            add_line(c[i], c[(i + 1) % 4]);
-            if (shape == 4) continue;
-            add_line(add(c[i], up), add(c[(i + 1) % 4], up));
-            add_line(c[i], add(c[i], up));
-        }
+        for (int i = 0; i < 4; i++) add_line(c[i], c[(i + 1) % 4]);
+        for (int i = 0; i < 4 && shape == 5; i++) add_line(add(c[i], up), add(c[(i + 1) % 4], up));
+        for (int i = 0; i < 4 && shape == 5; i++) add_line(c[i], add(c[i], up));
     }
 }
 
@@ -1084,31 +1150,139 @@ static float seen_by(uint32_t player)
     return 1.0f - cut / 100.0f;
 }
 
+/* What an enemy sees stops at walls, by the ray the game itself sends from the enemy's height to the target's. Rays take
+ * time, so each enemy has its turn, and keeps what was found until the next one. */
+#define PP_PHYSICS      0x01B3BFE8u   /* +0x10 -> +4: the world, 0 when there is none */
+#define RAY_FILTER      0x1Fu         /* what blocks sight, as in the game's check (0x6D0CF8) */
+#define RAYS_MS         1.0           /* the most for one frame */
+
+typedef struct {
+    uint32_t ai;
+    unsigned last;                        /* the frame it was last drawn in */
+    int next, known;                      /* the step to look at next, and how many have been */
+    float reach[SECTOR_STEPS + 1];
+} sight_t;
+
+static des_game_fn s_ray;
+static sight_t s_sights[MAX_CHRS];
+static unsigned s_sight_frame, s_sight_count, s_sight_turns = 1;   /* the enemies drawn, and the frames for all of them */
+static unsigned s_rays, s_rays_hit;       /* for the log */
+static double s_rays_ms, s_rays_from;
+
+static uint32_t ray_world(void)
+{
+    const uint32_t man = follow(PP_PHYSICS), holder = readable(man, 0x14) ? rd(man + 0x10) : 0;
+    const uint32_t world = readable(holder, 8) ? rd(holder + 4) : 0;
+    return s_ray && s_wire && readable(world, 0x10) ? world : 0;
+}
+
+/* How far along from a to b the first thing in the way is: 1 when there is none. On the game's thread only. */
+static float ray(des_plugin_ctx* ctx, uint32_t world, vec a, vec b)
+{
+    const uint32_t in = s_wire + WIRE_SIZE, out = in + 0x30;
+    if (!sound_vec(a) || !sound_vec(b)) return 1.0f;
+    memset(s_api->guest(in), 0, RAY_SIZE);
+    wrf(in, a.x), wrf(in + 4, a.y), wrf(in + 8, a.z);
+    wrf(in + 0x10, b.x), wrf(in + 0x14, b.y), wrf(in + 0x18, b.z);
+    wr(in + 0x24, RAY_FILTER);
+    wrf(out + 0x10, 1.0f);
+    wr(out + 0x14, 0xFFFFFFFFu);
+    wr(out + 0x20, 0xFFFFFFFFu);
+    uint64_t* const r = s_api->gpr(ctx);
+    const uint64_t toc = r[2];
+    r[2] = toc + RAY_TOC;
+    call_game(ctx, s_ray, world, in, out);
+    r[2] = toc;
+    s_rays++;
+    const float part = rdf(out + 0x10);
+    if (!rd(out + 0x44) || !(part >= 0.0f && part <= 1.0f)) return 1.0f;
+    s_rays_hit++;
+    return part;
+}
+
+static sight_t* sight_of(uint32_t ai)
+{
+    sight_t* oldest = &s_sights[0];
+    for (unsigned i = 0; i < MAX_CHRS; i++) {
+        sight_t* const s = &s_sights[i];
+        if (s->ai == ai && s_sight_frame - s->last <= 1) {
+            s->last = s_sight_frame;
+            return s;
+        }
+        if (s_sight_frame - s->last > s_sight_frame - oldest->last) oldest = s;
+    }
+    *oldest = (sight_t){.ai = ai, .last = s_sight_frame};
+    return oldest;
+}
+
+/* Sends an enemy's rays, as many as there is time for. `target`: the top of the player's head, whose height and distance
+ * decide what a low wall hides: exact where the player stands, and a good guess further away. */
+static void look_around(des_plugin_ctx* ctx, uint32_t world, sight_t* s, vec eye, vec front, float half, float r, vec target)
+{
+    const vec flat = {target.x - eye.x, 0, target.z - eye.z};
+    const float away = sqrtf(dot(flat, flat));
+    const vec from = {eye.x, target.y, eye.z};
+    for (int i = 0; i <= SECTOR_STEPS && now_ms() - s_rays_from < RAYS_MS; i++) {
+        const vec way = sector_way(front, half, s->next);
+        const int two = away > 0.5f && away < r;
+        float reach = two ? away * ray(ctx, world, eye, add(from, mul(way, away))) : r;
+        if (!two || reach >= away) {
+            const float further = r * ray(ctx, world, eye, add(from, mul(way, r)));
+            reach = two && further < away ? away : further;
+        }
+        s->reach[s->next] = reach;
+        s->next = (s->next + 1) % (SECTOR_STEPS + 1);
+        if (s->known <= SECTOR_STEPS) s->known++;
+    }
+}
+
 /* Where the enemy would see the player, as the game checks it (0x6D0DE8): feet to feet, within an angle to each side,
- * and all around when very near. It also has a limit up and down, and walls block it: neither is shown. The game's own
- * leftover drawing is only five lines from the feet, half of them under the floor. */
-static void add_sight(uint32_t ai, uint32_t movement, uint32_t body, float player_radius, float scale)
+ * up to the first wall, and all around, even through walls, when very near. It also has a limit up and down, which is not
+ * shown. The game's own leftover drawing is only five lines from the feet, half of them under the floor. */
+static void add_sight(des_plugin_ctx* ctx, uint32_t ai, uint32_t movement, uint32_t body, uint32_t player, float scale)
 {
     const uint32_t params = rd(ai + AI_PARAMS);
     if (!readable(params, 0x3C) || !readable(movement, 0x7C)) return;
     const float side = rdf(params + 0x28) * PI / 180.0f, sees = rdf(params + 0x20) * scale, touch = rdf(params + 0x38);
-    const float radii = rdf(body + BODY_RADIUS) + player_radius;
+    const float radii = rdf(body + BODY_RADIUS) + rdf(player + BODY_RADIUS);
     const vec at = rdv(body + BODY_POSITION);
     vec front = {-rdf(movement + 0x58), 0, -rdf(movement + 0x78)};
     const float length = sqrtf(dot(front, front));
     if (!(radii >= 0.0f && radii < 100.0f) || !(length > 0.01f)) return;
     front = mul(front, 1.0f / length);
-    if (sees > 0.0f && sees < 1000.0f && side > 0.0f && side < 7.0f) add_sector(at, front, side, sees + radii);
+    if (sees > 0.0f && sees < 1000.0f && side > 0.0f && side < 7.0f) {
+        const float r = sees + radii;
+        const uint32_t world = ray_world();
+        sight_t* const s = world ? sight_of(ai) : 0;
+        const vec eye = add(at, (vec){0, rdf(body + BODY_HEIGHT), 0});
+        const vec target = add(rdv(player + BODY_POSITION), (vec){0, rdf(player + BODY_HEIGHT), 0});
+        if (s && s_sight_count++ % s_sight_turns == s_sight_frame % s_sight_turns) {
+            const double from = now_ms();
+            look_around(ctx, world, s, eye, front, side, r, target);
+            s_rays_ms += now_ms() - from;
+        }
+        for (int i = 0; s && i <= SECTOR_STEPS; i++)
+            if (s->reach[i] > r) s->reach[i] = r;
+        if (!s || s->known > SECTOR_STEPS) add_sector(at, front, side, r, s ? s->reach : 0);
+    }
     if (touch > 0.0f && touch < 1000.0f) {
         const float r = touch + radii;
         add_circle(add(at, (vec){0, FLOOR_LIFT, 0}), (vec){r, 0, 0}, (vec){0, 0, r});
     }
 }
 
-static void find_enemies(vec player, int sight)
+static void find_enemies(des_plugin_ctx* ctx, vec player, int sight)
 {
     const uint32_t you = rd(rd(PP_CHR_MAN) + CM_PLAYER);   /* checked by draw_views */
-    const float radius = rdf(body_of(you) + BODY_RADIUS), scale = sight ? seen_by(you) : 1.0f;
+    const float scale = sight ? seen_by(you) : 1.0f;
+    if (sight) {
+        /* Two enemies a frame, or one when the rays turn out slow. */
+        const unsigned each = s_rays && s_rays_ms / s_rays * 2 * (SECTOR_STEPS + 1) > RAYS_MS / 2 ? 1 : 2;
+        s_sight_turns = s_sight_count > each ? (s_sight_count + each - 1) / each : 1;
+        s_sight_count = 0;
+        s_sight_frame++;
+        s_rays_from = now_ms();
+    }
     uint32_t ais = 0;
     const uint32_t n = list_of(follow(PP_AI_MAN) + AI_LIST, 4, MAX_CHRS, &ais);
     for (uint32_t i = 0; i < n; i++) {
@@ -1118,7 +1292,7 @@ static void find_enemies(vec player, int sight)
         if (!readable(body, BODY_SIZE) || !readable(chr + CHR_HP, 4) || (int32_t)rd(chr + CHR_HP) <= 0) continue;
         const vec away = sub(rdv(body + BODY_POSITION), player);
         if (!(dot(away, away) < ENEMIES_NEAR * ENEMIES_NEAR)) continue;
-        if (sight) add_sight(ai, rd(chr + CHR_PHYSICS), body, radius, scale);
+        if (sight) add_sight(ctx, ai, rd(chr + CHR_PHYSICS), body, body_of(you), scale);
         else add_path(ai);
     }
 }
@@ -1133,20 +1307,19 @@ static void find_sounds(void)
         for (uint32_t i = 0; i < n; i++) {
             const float r = rdf(sounds + i * SOUND_SIZE + 0x14);
             if (!(r > 0.0f && r < 1000.0f)) continue;
-            add_sector(rdv(sounds + i * SOUND_SIZE), (vec){1, 0, 0}, PI, r);
+            add_sector(rdv(sounds + i * SOUND_SIZE), (vec){1, 0, 0}, PI, r, 0);
         }
     }
 }
 
 /* A capsule: its outline goes to `lines`, its surface to `fills`, each unless it is 0. The surface's triangles all go
- * round the same way, seen from outside. */
-static void add_capsule(view_t* lines, view_t* fills, vec a, vec b, float r)
+ * round the same way, seen from outside. `sides`: 12, 8 or 6 around it; `ribs`: how many of them have a line from pole
+ * to pole; `rings`: lines around its round ends too, not only where they start. */
+static void add_capsule(view_t* lines, view_t* fills, vec a, vec b, float r, int sides, int ribs, int rings)
 {
-    static float round_cos[12], round_sin[12], up_cos[4], up_sin[4];   /* a full turn; a quarter, from a pole */
-    if (!up_cos[3]) {
-        for (int k = 0; k < 12; k++) round_cos[k] = cosf((float)k * PI / 6.0f), round_sin[k] = sinf((float)k * PI / 6.0f);
-        for (int i = 0; i < 4; i++) up_cos[i] = i ? cosf((float)(3 - i) * PI / 6.0f) : 0.0f, up_sin[i] = sinf((float)(3 - i) * PI / 6.0f);
-    }
+    static float turn_cos[24], turn_sin[24];
+    if (!turn_cos[0])
+        for (int k = 0; k < 24; k++) turn_cos[k] = cosf((float)k * PI / 12.0f), turn_sin[k] = sinf((float)k * PI / 12.0f);
     view_t* const was_view = s_view;
     vec axis = sub(b, a);
     const float length = sqrtf(dot(axis, axis));
@@ -1155,35 +1328,38 @@ static void add_capsule(view_t* lines, view_t* fills, vec a, vec b, float r)
     u = mul(u, r / sqrtf(dot(u, u)));
     const vec w = cross(axis, u);
     vec turn[12], ring[8][13];
-    for (int k = 0; k < 12; k++) turn[k] = add(mul(u, round_cos[k]), mul(w, round_sin[k]));
-    for (int i = 0; i < 8; i++) {   /* rings from a's pole to b's: 4 on each half ball */
-        const int up = i < 4 ? i : 7 - i;
-        const vec at = add(i < 4 ? a : b, mul(axis, i < 4 ? -r * up_sin[up] : r * up_sin[up]));
-        for (int k = 0; k < 12; k++) ring[i][k] = add(at, mul(turn[k], up_cos[up]));
-        ring[i][12] = ring[i][0];
+    for (int k = 0; k < sides; k++)
+        turn[k] = add(mul(u, turn_cos[k * 24 / sides]), mul(w, turn_sin[k * 24 / sides]));
+    const int half = sides == 12 ? 4 : 3, all = half * 2;   /* rings from a's pole to b's */
+    for (int i = 0; i < all; i++) {
+        const int up = (half - 1 - (i < half ? i : all - 1 - i)) * 6 / (half - 1);   /* 0: the widest, 6: a pole */
+        const vec at = add(i < half ? a : b, mul(axis, i < half ? -r * turn_sin[up] : r * turn_sin[up]));
+        for (int k = 0; k < sides; k++) ring[i][k] = up == 6 ? at : add(at, mul(turn[k], turn_cos[up]));
+        ring[i][sides] = ring[i][0];
     }
     if (lines) {
         s_view = lines;
-        for (int k = 0; k < 12; k++) {
-            add_line(ring[3][k], ring[3][k + 1]);
-            if (length > 1e-4f) add_line(ring[4][k], ring[4][k + 1]);
+        for (int i = 1; i < all - 1; i++) {
+            if (!rings && i != half - 1 && i != half) continue;
+            if (i == half && length <= 1e-4f) continue;
+            for (int k = 0; k < sides; k++) add_line(ring[i][k], ring[i][k + 1]);
         }
-        for (int i = 1; i < 8; i++)
-            for (int k = 0; k < 12; k += 3) add_line(ring[i - 1][k], ring[i][k]);
+        for (int k = 0; k < sides; k += sides / ribs)
+            for (int i = 1; i < all; i++) add_line(ring[i - 1][k], ring[i][k]);
     }
     if (fills) {
         s_view = fills;
-        for (int i = 1; i < 8; i++)
-            for (int k = 0; k < 12; k++) {
+        for (int i = 1; i < all; i++)
+            for (int k = 0; k < sides; k++) {
                 if (i > 1) add_fill(ring[i - 1][k], ring[i - 1][k + 1], ring[i][k + 1]);
-                if (i < 7) add_fill(ring[i - 1][k], ring[i][k + 1], ring[i][k]);
+                if (i < all - 1) add_fill(ring[i - 1][k], ring[i][k + 1], ring[i][k]);
             }
     }
     s_view = was_view;
 }
 
 /* What attacks are tested against: the parts of the body, each a capsule or a ball that moves with it. */
-static void add_hurtboxes(uint32_t chr)
+static void add_hurtboxes(uint32_t chr, float away)
 {
     const uint32_t physics = rd(chr + CHR_PHYSICS);
     const uint32_t set = follow(follow(physics + CHR_PARTS) + 0x1C);
@@ -1210,9 +1386,23 @@ static void add_hurtboxes(uint32_t chr)
             end[k] = add(add(mul(x, o.x), mul(y, o.y)), add(mul(z, o.z), at));
         }
         if (!sound_vec(end[0]) || !sound_vec(end[1])) continue;
-        add_capsule(s_view, s_show_filled ? s_view + 1 : 0, end[0], end[1], r);
+        add_capsule(s_view, s_show_filled ? s_view + 1 : 0, end[0], end[1], r, away < 10.0f ? 8 : 6, away < 4.0f ? 4 : 2, 0);
         s_parts++;
     }
+}
+
+/* A character's own capsule, from its feet to its height. */
+static void add_body(uint32_t body, float away)
+{
+    const float r = rdf(body + BODY_RADIUS), height = rdf(body + BODY_HEIGHT);
+    if (!sane(r) || !sane(height)) return;
+    const vec feet = rdv(body + BODY_POSITION);
+    const float high = height - r;
+    view_t* const lines = s_show_filled ? 0 : s_view;
+    view_t* const fills = s_show_filled ? s_view + 1 : 0;
+    add_capsule(lines, fills, add(feet, (vec){0, r, 0}), add(feet, (vec){0, high > r ? high : r, 0}), r,
+                away < 20.0f ? 12 : 6, away < 10.0f ? 6 : away < 20.0f ? 4 : 2, away < 10.0f);
+    s_bodies++;
 }
 
 /* Marks a character's place on the screen: a capsule wide enough for its arms. */
@@ -1223,26 +1413,43 @@ static void add_mark(uint32_t body)
     const float r = radius * 1.6f + 0.1f;
     const vec feet = rdv(body + BODY_POSITION);
     const float low = r - 0.1f, high = height * 1.1f + 0.1f - r;
-    add_capsule(0, s_view, add(feet, (vec){0, low, 0}), add(feet, (vec){0, high > low ? high : low, 0}), r);
+    add_capsule(0, s_view, add(feet, (vec){0, low, 0}), add(feet, (vec){0, high > low ? high : low, 0}), r, 8, 2, 0);
 }
 
-/* The player first, then the others near enough. */
-static void find_characters(int mark)
+/* The characters around the player, nearest first: the player's own is the first. Once a frame. */
+typedef struct { uint32_t chr, body; float away; } near_t;
+static near_t s_near[MAX_CHRS + 1];
+static unsigned s_near_count;
+
+static void find_near(uint32_t body)
 {
-    const uint32_t man = rd(PP_CHR_MAN), player = rd(man + CM_PLAYER);   /* checked by the callers */
-    const vec at = rdv(body_of(player) + BODY_POSITION);
-    if (mark) add_mark(body_of(player));
-    else add_hurtboxes(player);
+    const uint32_t man = rd(PP_CHR_MAN), player = rd(man + CM_PLAYER);   /* checked by player_body */
+    const vec at = rdv(body + BODY_POSITION);
+    s_player = body;
+    s_near[0] = (near_t){player, body, 0.0f};
+    s_near_count = 1;
     const uint32_t array = rd(man + CM_ARRAY), count = rd(man + CM_COUNT);
     if (!count || count > MAX_CHRS || !readable(array, count * 4)) return;
-    const float most = mark ? ENEMIES_NEAR : HURT_NEAR;
     for (uint32_t i = 0; i < count; i++) {
-        const uint32_t chr = rd(array + i * 4), body = chr == player ? 0 : body_of(chr);
-        if (!readable(body, BODY_SIZE)) continue;
-        const vec away = sub(rdv(body + BODY_POSITION), at);
-        if (!(dot(away, away) < most * most)) continue;
-        if (mark) add_mark(body);
-        else if (readable(chr + CHR_HP, 4) && (int32_t)rd(chr + CHR_HP) > 0) add_hurtboxes(chr);
+        const uint32_t chr = rd(array + i * 4), other = chr == player ? 0 : body_of(chr);
+        if (!readable(other, BODY_SIZE)) continue;
+        const vec to = sub(rdv(other + BODY_POSITION), at);
+        const float away = sqrtf(dot(to, to));
+        if (!(away < ENEMIES_NEAR)) continue;
+        unsigned k = s_near_count++;
+        for (; k > 1 && s_near[k - 1].away > away; k--) s_near[k] = s_near[k - 1];
+        s_near[k] = (near_t){chr, other, away};
+    }
+}
+
+static void find_characters(int view)
+{
+    for (unsigned i = 0; i < s_near_count; i++) {
+        const near_t* const c = &s_near[i];
+        if (view == VIEW_MARK) add_mark(c->body);
+        else if (view == VIEW_BODY) add_body(c->body, c->away);
+        else if (c->away < HURT_NEAR && (!i || (readable(c->chr + CHR_HP, 4) && (int32_t)rd(c->chr + CHR_HP) > 0)))
+            add_hurtboxes(c->chr, c->away);
     }
 }
 
@@ -1272,8 +1479,8 @@ static const view_t* carried(float alpha)
 static int draw_carrier(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer, uint32_t body, unsigned v)
 {
     const view_t* const view = &s_views[s_frame][v];
-    if (view->lines > s_most_lines[v]) s_most_lines[v] = view->lines;
-    if (!view->lines && !view->fills) return 1;
+    if (view->points > s_most_lines[v]) s_most_lines[v] = view->points;
+    if (!view->points && !view->fills) return 1;
     const uint32_t next = rd(buffer + 8);
     const unsigned bodies = s_bodies;
     ask_state(layer);
@@ -1283,46 +1490,55 @@ static int draw_carrier(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer, ui
     return drawn;
 }
 
-/* The start of a frame: before any other shape, the marks for the ones that characters hide. */
-static void begin_views(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer)
+/* The start of a frame: before any other shape, the marks for the ones that characters hide. Returns the player's body,
+ * or 0 when the views can't be drawn. */
+static uint32_t begin_views(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer)
 {
     s_frame = (s_frame + 1) % FRAMES;
-    for (unsigned v = 0; v < VIEWS; v++) s_views[s_frame][v].lines = s_views[s_frame][v].fills = 0;
-    const uint32_t body = s_wire && s_bodies_hide ? player_body() : 0;
-    if (!body) return;
-    s_view = &s_views[s_frame][VIEW_MARK];
-    find_characters(1);
-    draw_carrier(ctx, layer, buffer, body, VIEW_MARK);
-}
-
-static void draw_views(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer)
-{
+    for (unsigned v = 0; v < VIEWS; v++) s_views[s_frame][v].points = s_views[s_frame][v].fills = 0;
+    s_left = FRAME_BYTES;
+    s_near_count = 0;
     const uint32_t body = player_body();
-    if (!body) return;
+    if (!body) return 0;
     if (!s_wire) {   /* the block for the triangles comes with the first shape drawn: here an invisible one */
         const uint32_t next = rd(buffer + 8);
-        if (s_heap) return;
+        if (s_heap) return 0;
+        const unsigned bodies = s_bodies;
         ask_state(layer);
         draw_body(ctx, buffer, body);
         set_look(buffer, next, 0, 0.0f, s_view_rgb[0]);
-        return;
+        s_bodies = bodies;
+        return 0;
     }
+    find_near(body);
+    if (s_bodies_hide) {
+        s_view = &s_views[s_frame][VIEW_MARK];
+        find_characters(VIEW_MARK);
+        draw_carrier(ctx, layer, buffer, body, VIEW_MARK);
+    }
+    return body;
+}
+
+static void draw_views(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer, uint32_t body)
+{
     const vec at = rdv(body + BODY_POSITION);
     view_t* const views = s_views[s_frame];
 
-    s_view = &views[VIEW_NAVMESH];
-    if (s_wanted & SHOW_NAVMESH) find_navmesh(at);
-    if (!s_show_filled) views[VIEW_NAVMESH_FILL].fills = 0;
-    s_view = &views[VIEW_AREAS];
-    if (s_wanted & SHOW_AREAS) find_areas(at);
-    s_view = &views[VIEW_PATHS];
-    if (s_wanted & SHOW_PATHS) find_enemies(at, 0);
-    s_view = &views[VIEW_SIGHT];
-    if (s_wanted & SHOW_SIGHT) find_enemies(at, 1);
+    /* The ones with the least to draw first, so that they are never the ones left out. */
     s_view = &views[VIEW_SOUND];
     if (s_wanted & SHOW_SOUND) find_sounds();
+    s_view = &views[VIEW_SIGHT];
+    if (s_wanted & SHOW_SIGHT) find_enemies(ctx, at, 1);
+    s_view = &views[VIEW_PATHS];
+    if (s_wanted & SHOW_PATHS) find_enemies(ctx, at, 0);
+    s_view = &views[VIEW_AREAS];
+    if (s_wanted & SHOW_AREAS) find_areas(at);
+    s_view = &views[VIEW_NAVMESH];
+    if (s_wanted & SHOW_NAVMESH) find_navmesh(at);
+    s_view = &views[VIEW_BODY];
+    if (s_show_characters) find_characters(VIEW_BODY);
     s_view = &views[VIEW_HURT];
-    if (s_wanted & SHOW_HURTBOXES) find_characters(0);
+    if (s_wanted & SHOW_HURTBOXES) find_characters(VIEW_HURT);
 
     for (unsigned v = 0; v < VIEW_MARK; v++)
         if (!draw_carrier(ctx, layer, buffer, body, v)) break;
@@ -1337,6 +1553,7 @@ typedef struct {
     float det;
     uint32_t v, n;
     int mark;
+    vec at_vertex[WIRE_VERTICES];         /* where each vertex is, to share the ones that fills have in common */
 } batch_t;
 
 static void send_batch(batch_t* b)
@@ -1347,12 +1564,22 @@ static void send_batch(batch_t* b)
 
 static void batch_vertex(batch_t* b, vec p)
 {
-    uint8_t* const to = (uint8_t*)s_api->guest(s_wire) + b->v++ * VERTEX_SIZE;
+    uint8_t* const to = (uint8_t*)s_api->guest(s_wire) + b->v * VERTEX_SIZE;
+    b->at_vertex[b->v++] = p;
     p = sub(p, b->at);
     memcpy(to, b->like, VERTEX_SIZE);
     putf(to, dot(b->yz, p) / b->det);
     putf(to + 4, dot(b->zx, p) / b->det);
     putf(to + 8, dot(b->xy, p) / b->det);
+}
+
+/* A vertex of a fill: one of the last ones, when it is in the same place. */
+static uint32_t shared_vertex(batch_t* b, vec p)
+{
+    for (uint32_t i = b->v; i > 0 && i + 28 > b->v; i--)
+        if (same(b->at_vertex[i - 1], p)) return i - 1;
+    batch_vertex(b, p);
+    return b->v - 1;
 }
 
 /* Both ways round: only one of them faces the camera. Marks need to know which way each faces, so they go one way. */
@@ -1375,8 +1602,10 @@ static void draw_view(des_plugin_ctx* ctx, const view_t* from, uint32_t mesh, ui
     const vec z = {rdf(m + 8), rdf(m + 0x18), rdf(m + 0x28)};
     uint8_t like[VERTEX_SIZE];
     memcpy(like, s_api->guest(vertices), sizeof like);
-    batch_t b = {ctx, view, like, {rdf(m + 0xC), rdf(m + 0x1C), rdf(m + 0x2C)}, cross(y, z), cross(z, x), cross(x, y),
-                 dot(x, cross(y, z)), 0, 0, mark};
+    static batch_t b;   /* only the renderer's thread comes here */
+    b.ctx = ctx, b.view = view, b.like = like, b.v = b.n = 0, b.mark = mark;
+    b.at = (vec){rdf(m + 0xC), rdf(m + 0x1C), rdf(m + 0x2C)};
+    b.yz = cross(y, z), b.zx = cross(z, x), b.xy = cross(x, y), b.det = dot(x, cross(y, z));
     const vec eye = rdv(camera + 0x40);
     const float zoom = rdf(camera + 0xA4);
     if (!(fabsf(b.det) > 1e-12f) || !(zoom > 0.01f)) return;
@@ -1385,22 +1614,35 @@ static void draw_view(des_plugin_ctx* ctx, const view_t* from, uint32_t mesh, ui
     if (mark) begin_pass(ctx, PASS_MARK);
     for (unsigned i = 0; i < from->fills && i < VIEW_FILLS; i++) {
         if (b.v + 3 > WIRE_VERTICES || b.n + 6 > WIRE_INDICES) send_batch(&b);
-        const uint32_t v = b.v;
-        for (int k = 0; k < 3; k++) batch_vertex(&b, from->fill[i].p[k]);
-        batch_triangle(&b, v, v + 1, v + 2);
+        const fill_t* const f = &from->fill[i];
+        const uint32_t c0 = shared_vertex(&b, f->p[0]), c1 = shared_vertex(&b, f->p[1]), c2 = shared_vertex(&b, f->p[2]);
+        batch_triangle(&b, c0, c1, c2);
     }
-    for (unsigned i = 0; i < from->lines && i < VIEW_LINES; i++) {
-        if (b.v + 4 > WIRE_VERTICES || b.n + 12 > WIRE_INDICES) send_batch(&b);
-        const vec end[2] = {from->line[i].a, from->line[i].b}, along = sub(end[1], end[0]);
-        const uint32_t v = b.v;
-        for (int k = 0; k < 2; k++) {
-            const vec to_eye = sub(eye, end[k]);
-            vec side = cross(along, to_eye);
-            const float length = sqrtf(dot(side, side));
-            side = mul(side, length > 1e-9f ? half * sqrtf(dot(to_eye, to_eye)) / length : 0.0f);
-            batch_vertex(&b, sub(end[k], side));
-            batch_vertex(&b, add(end[k], side));
+    /* Each line's points become two vertices, one on each side of it. */
+    const unsigned points = from->points < VIEW_POINTS ? from->points : VIEW_POINTS;
+    vec last[2] = {{0, 0, 0}, {0, 0, 0}};
+    for (unsigned i = 0, start = 0, end = 0; i < points; i++) {
+        if (i == end) {
+            start = i;
+            for (end = i + 1; end < points && !from->first[end];) end++;
         }
+        const vec* const p = from->point;
+        const int closed = end - start > 2 && same(p[start], p[end - 1]);
+        const vec before = i > start ? p[i - 1] : closed ? p[end - 2] : p[i];
+        const vec after = i + 1 < end ? p[i + 1] : closed ? p[start + 1] : p[i];
+        const vec to_eye = sub(eye, p[i]);
+        vec side = cross(sub(after, before), to_eye);
+        const float length = sqrtf(dot(side, side));
+        side = mul(side, length > 1e-9f ? half * sqrtf(dot(to_eye, to_eye)) / length : 0.0f);
+        if (b.v + 4 > WIRE_VERTICES || b.n + 12 > WIRE_INDICES) {
+            send_batch(&b);
+            if (i > start) batch_vertex(&b, last[0]), batch_vertex(&b, last[1]);
+        }
+        last[0] = sub(p[i], side), last[1] = add(p[i], side);
+        batch_vertex(&b, last[0]);
+        batch_vertex(&b, last[1]);
+        if (i == start) continue;
+        const uint32_t v = b.v - 4;
         batch_triangle(&b, v, v + 1, v + 2);
         batch_triangle(&b, v + 2, v + 1, v + 3);
     }
@@ -1476,11 +1718,18 @@ static void report(double ms)
                "%u wireframes, %u without, %.2f ms a frame",
                s_most_attacks, s_most_bodies, total / frames, s_filled, s_missed, s_wired, s_unwired,
                s_wire_ms / frames);
-    s_api->log("hitboxes", "views: %u drawn; most lines: navmesh %u, areas %u, paths %u, sight %u, sounds %u", s_carried,
+    s_api->log("hitboxes", "views: %u drawn; most points: navmesh %u, areas %u, paths %u, sight %u, sounds %u", s_carried,
                s_most_lines[VIEW_NAVMESH], s_most_lines[VIEW_AREAS], s_most_lines[VIEW_PATHS],
                s_most_lines[VIEW_SIGHT], s_most_lines[VIEW_SOUND]);
-    s_api->log("hitboxes", "hurtboxes: %u drawn, %u of another shape (the last: %u); most lines %u", s_parts, s_other_parts,
+    s_api->log("hitboxes", "hurtboxes: %u drawn, %u of another shape (the last: %u); most points %u", s_parts, s_other_parts,
                s_other_kind, s_most_lines[VIEW_HURT]);
+    if (s_wanted & SHOW_SIGHT)
+        s_api->log("hitboxes", "sight: %u rays, %u hit something, %.4f ms each; world %08X", s_rays, s_rays_hit,
+                   s_rays ? s_rays_ms / s_rays : 0.0, ray_world());
+    s_rays = s_rays_hit = 0;
+    s_rays_ms = 0.0;
+    if (s_cut) s_api->log("hitboxes", "too much for one frame: %u shapes left out", s_cut);
+    s_cut = 0;
     s_carried = 0;
     s_parts = s_other_parts = 0;
     memset(s_most_lines, 0, sizeof s_most_lines);
@@ -1517,25 +1766,23 @@ static void submit(des_plugin_ctx* ctx)
         if ((s_wanted & (SHOW_CHARACTERS | SHOW_ATTACKS | ANY_VIEW)) && readable(camera, CAM_SIZE) && readable(buffer, 0x20)) {
             const double from = now_ms();
             s_attacks = s_bodies = 0;
-            static const float blue[3] = {0.1f, 0.45f, 1.0f}, yellow[3] = {1.0f, 0.85f, 0.15f};
             get_wire(ctx);
             if (s_wire && !s_wired && s_unwired > 200) {   /* it doesn't work here: better filled than nothing */
                 s_wire = 0;
                 s_api->log("hitboxes", "the wireframes could not be made: filled shapes instead");
             }
             const int wire = s_wire && !s_show_filled;
-            begin_views(ctx, layer, buffer);
+            const uint32_t body = begin_views(ctx, layer, buffer);
             uint32_t next = rd(buffer + 8);
             ask_state(layer);
             if (s_show_attacks) draw_attacks(ctx, buffer);
             set_look(buffer, next, wire, wire ? 1.0f : 0.5f, 0);   /* in the game's colours: they tell an attack's state */
-            next = rd(buffer + 8);
-            ask_state(layer);
-            if (s_show_characters) draw_characters(ctx, buffer);
-            const unsigned filled = s_filled;
-            set_look(buffer, next, wire, wire ? 0.9f : 0.3f, wire ? yellow : blue);
-            if (s_bodies && s_filled == filled) s_missed++;
-            if (s_wanted & ANY_VIEW) draw_views(ctx, layer, buffer);
+            /* Fewer lines at once, but more only after a while: the renderer may still be at an earlier frame. */
+            static unsigned calm;
+            const uint32_t strips = s_attacks > 6 ? 3 : s_attacks > 3 ? 2 : 1;
+            calm = strips < s_attack_strips ? calm + 1 : 0;
+            if (strips > s_attack_strips || calm > 30) s_attack_strips = strips, calm = 0;
+            if (body) draw_views(ctx, layer, buffer, body);
             show_layer(ctx, gfx, layer, camera);
             report(now_ms() - from);
         }
@@ -1603,6 +1850,7 @@ EXPORT int des_plugin_init(const des_plugin_api* api)
     s_send_camera = api->find(FN_SEND_CAMERA);
     s_cmd_begin = api->find(FN_CMD_BEGIN);
     s_cmd_end = api->find(FN_CMD_END);
+    s_ray = api->find(FN_RAY);               /* without it, walls don't cut what enemies see */
     s_set_state = api->find(FN_SET_STATE);   /* without it, characters don't hide what shows through walls */
     if (!cams || !out || !s_draw_attack || !s_draw_body || !s_send_camera || !s_cmd_begin || !s_cmd_end) {
         api->log("hitboxes", "the game's drawing code was not found: not used");
