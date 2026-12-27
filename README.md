@@ -81,8 +81,8 @@ again, and uses it to draw other things players never see. It needs Soulbrandt 0
 | Navmesh near you | the floor that enemies can walk on, up to 12 m around you |
 | Event triggers near you | the zones that the game's events watch, up to 40 m away |
 | Enemy paths | the way an enemy has worked out |
-| Enemy sight | where each enemy would see your feet, up to the first wall or obstacle: filled on the ground, with lines within 20 m for how far up and down it sees. The ball around it is where it notices you from any side |
-| Sound range | how far the noises heard by enemies carry, while they last: a ball, filled at its own height |
+| Enemy sight | where each enemy would see your feet, up to the first wall or obstacle: filled, and within 20 m in three dimensions, up and down too. The ball around it is where it notices you from any side |
+| Sound range | how far the noises heard by enemies carry, while they last: a filled ball |
 | Hide map, objects, characters, effects | stops drawing them |
 | Filled hitboxes and navmesh | instead of lines only |
 | Show through walls | walls no longer hide the shapes; characters still hide the lines behind them, but not filled shapes |
