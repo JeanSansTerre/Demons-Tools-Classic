@@ -28,7 +28,7 @@
 Only the Debug views and the enemy attack options need it. Everything else works without it. It needs Soulbrandt 0.2.2 or newer, on Windows, and Soulbrandt keeps the game offline while it is on.
 
 1. Close the game. In the app, open **Settings** and press **Install** under **Game mod**.
-2. Start Soulbrandt, open **Mods** (F1) and choose `hitboxes.dll` under **Plugins**.
+2. Start Soulbrandt, open **Mods** (F1) and choose `demons_tools.dll` under **Plugins**.
 3. Press **I trust it**, then **Restart now**.
 
 If a later update changes the mod, Soulbrandt asks you to allow it again.
