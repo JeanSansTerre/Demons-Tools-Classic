@@ -13,7 +13,7 @@
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "17"
+#define HITBOX_VERSION "18"
 
 #include <math.h>
 #include <string.h>
@@ -163,7 +163,7 @@
 
 static const des_plugin_api* s_api;
 static uint32_t s_wanted;
-static unsigned s_most_lines[12];          /* of each view, for the log */
+static unsigned s_most_lines[14];          /* of each view, for the log */
 static des_game_fn s_cameras, s_submit;   /* the hooked functions' own code */
 static des_game_fn s_draw_attack, s_draw_body, s_send_camera, s_cmd_begin, s_cmd_end;
 static uint32_t s_cams;                   /* this frame's cameras; 0 outside the world (menus, loading) */
@@ -707,15 +707,17 @@ static void draw_strips(des_plugin_ctx* ctx, uint32_t view, uint32_t vertices, u
 #define SHOW_SWITCHES   0x019D9C60u   /* a byte each: map, objects, characters, effects; 1: shown */
 
 /* A view's fill comes right after its lines. */
-enum { VIEW_NAVMESH, VIEW_NAVMESH_FILL, VIEW_AREAS, VIEW_PATHS, VIEW_SIGHT, VIEW_SIGHT_FILL, VIEW_SOUND, VIEW_SOUND_FILL,
-       VIEW_HURT, VIEW_HURT_FILL, VIEW_BODY, VIEW_BODY_FILL, VIEWS };
-/* VIEW_BODY: the characters' own capsules. */
+enum { VIEW_NAVMESH, VIEW_NAVMESH_FILL, VIEW_AREAS, VIEW_PATHS, VIEW_SIGHT, VIEW_SIGHT_FILL, VIEW_SIGHT_ROUND,
+       VIEW_SOUND, VIEW_SOUND_FILL, VIEW_SOUND_ROUND, VIEW_HURT, VIEW_HURT_FILL, VIEW_BODY, VIEW_BODY_FILL, VIEWS };
+/* VIEW_BODY: the characters' own capsules. FILL: on the ground, for sight and sounds; ROUND: around the lines above and
+ * below it, more transparent because one looks through several. */
 static const float s_view_rgb[VIEWS][3] = {
-    {0.1f, 0.9f, 0.9f}, {0.1f, 0.6f, 0.9f}, {1.0f, 1.0f, 1.0f}, {0.3f, 1.0f, 0.2f}, {1.0f, 0.3f, 0.9f}, {1.0f, 0.3f, 0.9f},
-    {1.0f, 0.55f, 0.1f}, {1.0f, 0.55f, 0.1f}, {0.1f, 0.1f, 0.9f}, {0.1f, 0.1f, 0.9f}, {1.0f, 0.85f, 0.15f},
-    {0.1f, 0.45f, 1.0f}};
+    {0.1f, 0.9f, 0.9f}, {0.1f, 0.6f, 0.9f}, {1.0f, 1.0f, 1.0f}, {0.3f, 1.0f, 0.2f},
+    {1.0f, 0.3f, 0.9f}, {1.0f, 0.3f, 0.9f}, {1.0f, 0.3f, 0.9f}, {1.0f, 0.55f, 0.1f}, {1.0f, 0.55f, 0.1f}, {1.0f, 0.55f, 0.1f},
+    {0.1f, 0.1f, 0.9f}, {0.1f, 0.1f, 0.9f}, {1.0f, 0.85f, 0.15f}, {0.1f, 0.45f, 1.0f}};
 /* How solid each is. Lines and fills must stay further apart than all the steps below together. */
-static const float s_view_alpha[VIEWS] = {0.80f, 0.25f, 0.80f, 0.80f, 0.80f, 0.12f, 0.80f, 0.16f, 0.80f, 0.20f, 0.80f, 0.30f};
+static const float s_view_alpha[VIEWS] = {0.80f, 0.25f, 0.80f, 0.80f, 0.80f, 0.12f, 0.08f, 0.80f, 0.16f, 0.10f,
+                                         0.80f, 0.20f, 0.80f, 0.30f};
 
 #define NAV_BYTES       (112 * 1024)  /* the navmesh's part of it: it comes closer rather than take more */
 #define POINT_BYTES     (2 * (int)VERTEX_SIZE)
@@ -740,7 +742,7 @@ static const float s_view_alpha[VIEWS] = {0.80f, 0.25f, 0.80f, 0.80f, 0.80f, 0.1
 #define VIEW_POINTS     8000u         /* the most for one view */
 #define VIEW_FILLS      4000u
 #define FRAMES          4u            /* the renderer is at most this far behind the game's thread */
-#define ALPHA_STEP      0.0005f       /* a carrier's alpha: its view's, and a step for each view and frame, too small to see */
+#define ALPHA_STEP      0.00025f      /* a carrier's alpha: its view's, and a step for each view and frame, too small to see */
 #define PI              3.14159265f
 
 typedef struct { vec p[3]; } fill_t;
@@ -1120,6 +1122,8 @@ static float seen_by(uint32_t player)
 #define SIGHT_ROWS      5
 #define SIGHT_COLUMNS   9
 #define SIGHT_WAYS      (SECTOR_STEPS + 1 + SIGHT_ROWS * SIGHT_COLUMNS)
+#define SIGHT_FILLED    4             /* the nearest enemies only: more would cover the whole picture */
+#define SIGHT_FINE      12.0f         /* enemies nearer than this have a rounder shape */
 #define SIGHT_DETAIL    20.0f         /* enemies further from the player only have the sector: the grid takes many rays */
 
 typedef struct {
@@ -1131,6 +1135,7 @@ typedef struct {
 
 static des_game_fn s_ray;
 static sight_t s_sights[MAX_CHRS];
+static unsigned s_sight_filled;           /* how many are filled so far in this frame */
 static unsigned s_sight_frame, s_sight_count, s_sight_turns = 1;   /* the enemies drawn, and the frames for all of them */
 static unsigned s_rays, s_rays_hit;       /* for the log */
 static double s_rays_ms, s_rays_from;
@@ -1263,31 +1268,65 @@ static void look_around(des_plugin_ctx* ctx, uint32_t world, sight_t* s, vec eye
     }
 }
 
-/* The part of an enemy's sight above and below the ground: where the player's feet could be. */
-static void add_sight_grid(vec at, vec front, float half, float up, float r, const float* reach)
+static float between(float a, float b, float part) { return a * (1.0f - part) + b * part; }
+
+/* How far the grid goes at one of its points; the middle row is the sector's. */
+static float grid_reach(const float* reach, int row, int column)
 {
-    vec p[SIGHT_ROWS][SIGHT_COLUMNS];
+    return reach[row == SIGHT_ROWS / 2 ? column * SECTOR_STEPS / (SIGHT_COLUMNS - 1)
+                                       : SECTOR_STEPS + 1 + row * SIGHT_COLUMNS + column];
+}
+
+/* The part of an enemy's sight above and below the ground: where the player's feet could be. Its round side is filled, and
+ * its flat ones, with lines on the edges and in between. The points between the grid's are for a round shape: `fine` times
+ * as many, by the reach of the ones around them. The fill goes two views further, to the ROUND one. */
+static void add_sight_grid(vec at, vec front, float half, float up, float r, const float* reach, int fine, int filled)
+{
+    enum { FINE = 3, MOST_ROWS = (SIGHT_ROWS - 1) * FINE + 1, MOST_COLUMNS = (SIGHT_COLUMNS - 1) * 2 + 1 };
+    vec p[MOST_COLUMNS][MOST_ROWS];
+    const int by_row = fine ? FINE : 2, by_column = fine ? 2 : 1;
+    const int rows = (SIGHT_ROWS - 1) * by_row, columns = (SIGHT_COLUMNS - 1) * by_column;
     at.y += FLOOR_LIFT;
-    for (int row = 0; row < SIGHT_ROWS; row++)
-        for (int k = 0; k < SIGHT_COLUMNS; k++) {
-            const int way = row == SIGHT_ROWS / 2 ? k * SECTOR_STEPS / (SIGHT_COLUMNS - 1)
-                                                  : SECTOR_STEPS + 1 + row * SIGHT_COLUMNS + k;
-            p[row][k] = add(at, mul(grid_way(front, half, up, row, k), reach ? reach[way] : r));
+    for (int k = 0; k <= columns; k++) {
+        const vec way = sector_way(front, half, k * SECTOR_STEPS / columns);
+        const int column = k < columns ? k / by_column : SIGHT_COLUMNS - 2;
+        const float across = (float)(k - column * by_column) / (float)by_column;
+        for (int i = 0; i <= rows; i++) {
+            const int row = i < rows ? i / by_row : SIGHT_ROWS - 2;
+            const float along = (float)(i - row * by_row) / (float)by_row;
+            float far_to = r;
+            if (reach && i * 2 == rows) far_to = reach[k * SECTOR_STEPS / columns];
+            else if (reach)
+                far_to = between(between(grid_reach(reach, row, column), grid_reach(reach, row, column + 1), across),
+                                 between(grid_reach(reach, row + 1, column), grid_reach(reach, row + 1, column + 1), across),
+                                 along);
+            const float a = up * ((float)i * 2.0f / (float)rows - 1.0f);
+            p[k][i] = add(at, mul((vec){way.x * cosf(a), sinf(a), way.z * cosf(a)}, far_to));
         }
-    /* Each edge from the enemy: along the top, down the side and back, then the same below. */
-    const int whole = half > PI - 0.01f;
-    for (int side = 0; side < 2 && !whole; side++) {
-        const int k = side ? SIGHT_COLUMNS - 1 : 0;
-        add_line(at, p[SIGHT_ROWS - 1][k]);
-        for (int row = SIGHT_ROWS - 1; row > 0; row--) add_line(p[row][k], p[row - 1][k]);
-        add_line(p[0][k], at);
     }
-    for (int row = 0; row < SIGHT_ROWS; row++) {
-        if (row == SIGHT_ROWS / 2) continue;
-        for (int k = 1; k < SIGHT_COLUMNS; k++) add_line(p[row][k - 1], p[row][k]);
+    const int whole = half > PI - 0.01f, pole = up > PI / 2.0f - 0.02f;   /* no flat sides; no edge around the top */
+
+    for (int k = 0; k <= columns; k += columns / 4) {
+        const int edge = !whole && (k == 0 || k == columns);
+        if (edge) add_line(at, p[k][0]);
+        for (int i = 1; i <= rows; i++) add_line(p[k][i - 1], p[k][i]);
+        if (edge) add_line(p[k][rows], at);
     }
-    for (int k = 2; k < SIGHT_COLUMNS - 1; k += 2)
-        for (int row = 1; row < SIGHT_ROWS; row++) add_line(p[row - 1][k], p[row][k]);
+    for (int i = 0; i <= rows && !pole; i += rows)
+        for (int k = 1; k <= columns; k++) add_line(p[k - 1][i], p[k][i]);
+
+    if (!filled) return;
+    s_view += VIEW_SIGHT_ROUND - VIEW_SIGHT;
+    for (int k = 1; k <= columns; k++)
+        for (int i = 1; i <= rows; i++) {
+            if (i > 1 || !pole) add_fill(p[k - 1][i - 1], p[k][i - 1], p[k][i]);
+            if (i < rows || !pole) add_fill(p[k - 1][i - 1], p[k][i], p[k - 1][i]);
+        }
+    s_fill_bytes = SECTOR_FILL_BYTES;
+    for (int k = 0; k <= columns && !whole; k += columns)
+        for (int i = 1; i <= rows; i++) add_fill(at, p[k][i - 1], p[k][i]);
+    s_fill_bytes = FILL_BYTES;
+    s_view -= VIEW_SIGHT_ROUND - VIEW_SIGHT;
 }
 
 /* Where the enemy would see the player, as the game checks it (0x6D0DE8): feet to feet, within an angle to each side and
@@ -1325,7 +1364,8 @@ static void add_sight(des_plugin_ctx* ctx, uint32_t ai, uint32_t movement, uint3
             if (s->reach[i] > r) s->reach[i] = r;
         if (!s || s->known > SECTOR_STEPS) add_sector(at, front, side, r, s ? s->reach : 0);
         if (detail && height > 0.0f && (!s || s->known == SIGHT_WAYS))
-            add_sight_grid(at, front, side, height, r, s ? s->reach : 0);
+            add_sight_grid(at, front, side, height, r, s ? s->reach : 0, dot(apart, apart) < SIGHT_FINE * SIGHT_FINE,
+                           s_sight_filled++ < SIGHT_FILLED);
     }
     if (touch > 0.0f && touch < 1000.0f) {
         const float r = touch + radii;
@@ -1343,41 +1383,83 @@ static void find_enemies(des_plugin_ctx* ctx, vec player, int sight)
         /* Two enemies a frame, or one when the rays turn out slow. */
         const unsigned each = s_ray_ms_of > 0.0 && s_ray_ms / s_ray_ms_of * (SECTOR_STEPS + 1 + SIGHT_WAYS) > RAYS_MS / 2 ? 1 : 2;
         s_sight_turns = s_sight_count > each ? (s_sight_count + each - 1) / each : 1;
-        s_sight_count = 0;
+        s_sight_count = s_sight_filled = 0;
         s_sight_frame++;
         s_rays_from = now_ms();
     }
     uint32_t ais = 0;
     const uint32_t n = list_of(follow(PP_AI_MAN) + AI_LIST, 4, MAX_CHRS, &ais);
+    /* Nearest first: the furthest are the ones to leave out when there are too many. */
+    static struct { uint32_t ai, chr, body; float away; } found[MAX_CHRS];
+    unsigned count = 0;
     for (uint32_t i = 0; i < n; i++) {
         const uint32_t ai = rd(ais + i * 4);
         if (!readable(ai, 0x40)) continue;
         const uint32_t chr = rd(ai + AI_CHR), body = body_of(chr);
         if (!readable(body, BODY_SIZE) || !readable(chr + CHR_HP, 4) || (int32_t)rd(chr + CHR_HP) <= 0) continue;
-        const vec away = sub(rdv(body + BODY_POSITION), player);
-        if (!(dot(away, away) < ENEMIES_NEAR * ENEMIES_NEAR)) continue;
-        if (sight) add_sight(ctx, ai, rd(chr + CHR_PHYSICS), body, body_of(you), scale);
-        else add_path(ai);
+        const vec to = sub(rdv(body + BODY_POSITION), player);
+        const float away = dot(to, to);
+        if (!(away < ENEMIES_NEAR * ENEMIES_NEAR)) continue;
+        unsigned k = count++;
+        for (; k > 0 && found[k - 1].away > away; k--) found[k] = found[k - 1];
+        found[k].ai = ai, found[k].chr = chr, found[k].body = body, found[k].away = away;
+    }
+    for (unsigned i = 0; i < count; i++) {
+        if (sight) add_sight(ctx, found[i].ai, rd(found[i].chr + CHR_PHYSICS), found[i].body, body_of(you), scale);
+        else add_path(found[i].ai);
     }
 }
 
-/* A sound reaches a ball around it, even through walls. The disc at its own height is filled. */
-#define SOUND_BALLS     6             /* the newest of a list have the ball: steps make a new one each */
+/* The surface of a ball, for the ROUND view. */
+static void fill_ball(vec at, float r)
+{
+    enum { SIDES = 16, RINGS = 8 };
+    vec p[SIDES + 1][RINGS + 1];
+    for (int k = 0; k <= SIDES; k++)
+        for (int i = 0; i <= RINGS; i++) {
+            const float a = (float)(k % SIDES) * 2.0f * PI / (float)SIDES, up = PI * ((float)i / (float)RINGS - 0.5f);
+            const float flat = i == 0 || i == RINGS ? 0.0f : r * cosf(up);
+            p[k][i] = add(at, (vec){flat * cosf(a), r * sinf(up), flat * sinf(a)});
+        }
+    for (int k = 1; k <= SIDES; k++)
+        for (int i = 1; i <= RINGS; i++) {
+            if (i > 1) add_fill(p[k - 1][i - 1], p[k][i - 1], p[k][i]);
+            if (i < RINGS) add_fill(p[k - 1][i - 1], p[k][i], p[k - 1][i]);
+        }
+}
+
+/* A sound reaches a ball around it, even through walls. The disc at its own height is filled too. */
+#define SOUND_BALLS     4
 
 static void find_sounds(void)
 {
     const uint32_t man = follow(PP_AI_MAN);
+    struct { vec at; float r; } ball[SOUND_BALLS];
+    unsigned balls = 0;
     for (uint32_t k = 0; k < 3; k++) {
         uint32_t sounds = 0;
         const uint32_t n = list_of(man + AI_SOUNDS + k * 0x30 + 4, SOUND_SIZE, 256, &sounds);
-        for (uint32_t i = 0; i < n; i++) {
+        for (uint32_t i = n; i-- > 0;) {   /* the newest first */
             const float r = rdf(sounds + i * SOUND_SIZE + 0x14);
             if (!(r > 0.0f && r < 1000.0f)) continue;
             const vec at = rdv(sounds + i * SOUND_SIZE);
+            /* Steps make many sounds in nearly the same place: one ball for them, and only a circle for the others. */
+            int covered = balls == SOUND_BALLS;
+            for (unsigned b = 0; b < balls && !covered; b++) {
+                const vec to = sub(at, ball[b].at);
+                covered = sqrtf(dot(to, to)) + r < ball[b].r * 1.3f;
+            }
+            if (covered) {
+                add_circle(add(at, (vec){0, FLOOR_LIFT, 0}), (vec){r, 0, 0}, (vec){0, 0, r});
+                continue;
+            }
+            ball[balls].at = at, ball[balls++].r = r;
             add_sector(at, (vec){1, 0, 0}, PI, r, 0);
-            if (i + SOUND_BALLS < n) continue;
             add_circle(at, (vec){r, 0, 0}, (vec){0, r, 0});
             add_circle(at, (vec){0, 0, r}, (vec){0, r, 0});
+            s_view += VIEW_SOUND_ROUND - VIEW_SOUND;
+            fill_ball(at, r);
+            s_view -= VIEW_SOUND_ROUND - VIEW_SOUND;
         }
     }
 }
