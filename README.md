@@ -51,8 +51,8 @@ and Quitout included, until you untick it).
 **Player**: set your own HP (and full HP / CRR buttons), souls and stats, body form, repair or break what is in either
 hand, save and load position.
 
-**Enemies**: for the locked-on enemy, live bars for HP, poise, bleed, poison and plague with status indicators (also in
-a small always-on-top Target window), set HP (full, 75, 50, 25 %), kill and freeze. With the game mod from the
+**Enemies**: for the locked-on enemy, live bars for HP, bleed, poison and plague with status indicators, and whether hits
+stagger it (also in a small always-on-top Target window), set HP (full, 75, 50, 25 %), kill and freeze. With the game mod from the
 **Settings** tab, also: repeat its last attack, or pick which attack it does (see below).
 
 **World**: world tendency per archstone (and all Pure Black / Pure White), start options for new characters (a chosen

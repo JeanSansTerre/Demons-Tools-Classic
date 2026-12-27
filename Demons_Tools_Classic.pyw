@@ -4431,14 +4431,18 @@ METERS = {"Bleed": 0x3F0, "Poison": 0x3E8, "Plague": 0x3EC}      # bleed sits af
 IMMUNE = 999
 # Poise. Each hit adds the HP it took to a count; when the count reaches the enemy's limit, the enemy staggers and the
 # count starts again at 0. When the timer runs out, some of the count is taken off and the timer starts again.
+# The game's file has only three kinds of enemy (NpcParam, 394 rows, read 2026-12-27): 364 with limit 0, 21 with 999
+# that lose 100 of the count every 0.1 s, and the 9 Mind Flayers, with 80 that never comes back. So it is a line of
+# text and not a bar.
 POISE_TIMER, POISE_COUNT = 0x2F0, 0x2F4
 POISE_ROW = 0x6C                # in the character's table of functions: the one that finds its parameters
 POISE_HOLDERS = {0x002BE568: 0x4A0, 0x002CEFB8: 0x668}      # that function -> where it looks in the character
 POISE_LIMIT = 0xAC              # in the parameters
+POISE_GIANT = 999               # the limit of enemies that ordinary hits never stagger
 TARGET_STATUS = {1007: "Poisoned", 1009: "Plagued", 3020: "Poisoned", 6135: "Plagued", 6001: "Bleeding"}      # 3020: the kunai poison on some enemies, not yet confirmed       # effect ids seen on a target; more once bleed, curse and plague are seen
 STATUS_COLOURS = {"Poisoned": "#3cb043", "Plagued": "#a455d6", "Bleeding": "#b03030"}
 BAR_WIDTH = 200
-BAR_COLOURS = {"HP": "#ff2d2d", "Bleed": "#8e2a2a", "Poison": "#3cb043", "Plague": "#a455d6", "Poise": "#d9a520"}
+BAR_COLOURS = {"HP": "#ff2d2d", "Bleed": "#8e2a2a", "Poison": "#3cb043", "Plague": "#a455d6"}
 TARGET_BARS = ("HP", "Poise", "Bleed", "Poison", "Plague")
 
 
@@ -6693,6 +6697,9 @@ class Window:
         for row, name in enumerate(TARGET_BARS):
             label = tk.StringVar(value=name)
             ttk.Label(box, textvariable=label).grid(row=1 + 2 * row, column=0, sticky="w", pady=(4, 0))
+            if name == "Poise":         # text only
+                self.main_bars[name] = (label, None, None)
+                continue
             bar = tk.Canvas(box, width=BAR_WIDTH, height=12, bg="#2b2b2b", highlightthickness=0)
             bar.grid(row=2 + 2 * row, column=0, sticky="ew")          # stretches with the window
             fill = bar.create_rectangle(0, 0, 0, 12, width=0, fill=BAR_COLOURS[name])
@@ -7406,6 +7413,9 @@ class Window:
         for row, name in enumerate(TARGET_BARS, start=1):
             label = tk.StringVar(value=name)
             ttk.Label(box, textvariable=label, width=30).grid(row=2 * row - 1, column=0, sticky="w", pady=(4, 0))
+            if name == "Poise":         # text only
+                self.target_bars[name] = (label, None, None)
+                continue
             bar = tk.Canvas(box, width=BAR_WIDTH, height=12, bg="#2b2b2b", highlightthickness=0)
             bar.grid(row=2 * row, column=0, sticky="w")
             fill = bar.create_rectangle(0, 0, 0, 12, width=0, fill=BAR_COLOURS[name])
@@ -7469,6 +7479,8 @@ class Window:
 
     def set_bar(self, name, fraction, bars=None):
         _, bar, fill = (bars or self.target_bars)[name]
+        if bar is None:
+            return
         width = bar.winfo_width()
         width = width if isinstance(width, int) and width > 20 else BAR_WIDTH
         bar.coords(fill, 0, 0, round(width * max(0.0, min(1.0, fraction))), 12)
@@ -7486,6 +7498,7 @@ class Window:
                     shown.set("")
                 for name in bars:
                     self.set_bar(name, 0, bars)
+                bars["Poise"][0].set("Poise")
                 continue
             ai = {True: "on", False: "off", None: "?"}[info["ai"]]
             text.set("AI %s%s" % (ai, "  (frozen)" if info["frozen"] else ""))
@@ -7494,9 +7507,10 @@ class Window:
                 shown.set(name.upper() if name in active else "")
             for name, (value, top) in info["bars"].items():
                 label = bars[name][0]
-                if name == "Poise" and not top:
-                    label.set("Poise  never staggers" if top is None else "Poise  none: every hit staggers")
-                    self.set_bar(name, 1.0 if top is None else 0, bars)
+                if name == "Poise":
+                    label.set("Poise  %s" % (
+                        "can't be staggered now" if top is None else "every hit staggers" if not top else
+                        "hits don't stagger" if top >= POISE_GIANT else "staggers after %d more damage" % value))
                     continue
                 if name in METERS and value >= IMMUNE:
                     label.set("%s  immune" % name)
