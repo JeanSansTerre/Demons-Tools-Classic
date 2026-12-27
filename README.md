@@ -56,7 +56,8 @@ archstone (and all Pure Black / Pure White).
 
 **Views**: hitboxes, navmesh, event triggers and more, drawn in the game: see below.
 
-**Game**: game speed with a ticked switch and faster / slower hotkeys, Quitout (back to the title without saving),
+**Game**: game speed from 0.01x to 5x with a ticked switch and faster / slower hotkeys, freeze the game (it all but
+stops, loading screens and Quitout included, until you untick it), Quitout (back to the title without saving),
 skip the tutorial, and start options for new characters: NG+5, a chosen starting weapon, all Pure Black or all Pure
 White at the start. The start options begin unticked every time the app starts.
 

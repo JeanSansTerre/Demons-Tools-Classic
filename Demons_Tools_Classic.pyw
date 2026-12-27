@@ -60,8 +60,10 @@ SPEED_BLOCK = SPEED_BASE - 0x8000
 SPEED_COPY = 0x01D2FE00         # unused memory
 SPEED_WORDS = 70                # size of the block
 SPEED_DT = (FRAME_TIME - SPEED_BLOCK) // 4      # which word is the frame time
-SPEED_MIN, SPEED_MAX = 0.25, 5.0
-SPEED_CHOICES = (0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0)
+SPEED_CHOICES = (0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0)
+# Frozen: not quite zero, because game code that divides by the frame time would break. A thousandth: one second of
+# the game takes about 17 minutes. (Much smaller, and rounding in the positions would look like real movement.)
+SPEED_FROZEN = 0.001
 # No roll: a Circle release picks a roll or the backstep from the stick, by comparing it
 # with these two values. Changed like this, no comparison ever passes. The time Circle
 # must be held to run (a third value, 0.4 s) is not touched.
@@ -629,10 +631,8 @@ def as_word(value):
 
 
 def snap_speed(factor):
-    """The nearest speed on offer: quarters below 1x, halves above."""
-    factor = min(SPEED_MAX, max(SPEED_MIN, factor))
-    step = 0.25 if factor < 1 else 0.5
-    return 1.0 + math.floor((factor - 1.0) / step + 0.5) * step
+    """The nearest speed on offer (the faster one when it is halfway)."""
+    return min(SPEED_CHOICES, key=lambda choice: (abs(choice - factor), -choice))
 
 
 def saved_speed():
@@ -649,13 +649,19 @@ class Speed:
         self.mem = mem
         self.chosen = chosen    # the number in the box (remembered between runs)
         self.on = False         # its tick
+        self.frozen = False     # the Freeze tick, which wins over the speed
         self.applied = False    # the game is looking at our copy
 
     @property
     def wanted(self):
+        if self.frozen:
+            return SPEED_FROZEN
         return self.chosen if self.on else 1.0
 
     def _message(self):
+        if self.frozen:
+            return "Game frozen: %s once you untick Freeze game" % (
+                "%.2fx" % self.chosen if self.on else "normal speed")
         if self.on:
             return "Game speed %.2fx" % self.chosen
         return "Game speed set to %.2fx: tick Game speed to use it" % self.chosen
@@ -666,18 +672,25 @@ class Speed:
 
     def toggle(self):
         self.on = not self.on
-        return self._message() if self.on else "Game speed OFF (normal)"
+        return self._message() if self.on or self.frozen else "Game speed OFF (normal)"
+
+    def freeze(self):
+        self.frozen = not self.frozen
+        return self._message() if self.on or self.frozen else "Game running again"
+
+    def _step(self, by):
+        self.on = True
+        at = SPEED_CHOICES.index(self.chosen) + by
+        return self.set(SPEED_CHOICES[min(max(at, 0), len(SPEED_CHOICES) - 1)])
 
     def faster(self):
-        self.on = True
-        return self.set(self.chosen + (0.25 if self.chosen < 1 else 0.5))
+        return self._step(1)
 
     def slower(self):
-        self.on = True
-        return self.set(self.chosen - (0.25 if self.chosen <= 1 else 0.5))
+        return self._step(-1)
 
     def _refuse(self, why):
-        self.on = False
+        self.on = self.frozen = False
         raise Refused("Game speed switched off: " + why)
 
     def restore(self):
@@ -714,7 +727,7 @@ class Speed:
         self.applied = True
 
     def off(self):
-        self.on = False
+        self.on = self.frozen = False
         if self.applied:
             self.restore()
 
@@ -5114,6 +5127,7 @@ ACTIONS = (
     ("speed", "Game speed", "Game", ""),
     ("speed_up", "Faster", "Game", ""),
     ("speed_down", "Slower", "Game", ""),
+    ("freeze", "Freeze game", "Game", ""),
     ("new_ng", "NG+5 on new game", "Game", ""),
     ("to_title", "Quitout", "Game", ""),
     ("body_form", "Body form", "Player", ""),
@@ -5130,7 +5144,7 @@ TABS = ("Player", "Enemies", "Travel", "Items", "Utility", "Views", "Game", "Hot
 IN_LEVEL_ONLY = ("hp_low", "hp_full", "save_pos", "load_pos", "to_title",
                   "body_form", "skip_tutorial",
                   "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill")   # else: nothing happens
-CHECKS = ("speed", "no_damage", "no_death", "stamina", "mp", "no_roll",
+CHECKS = ("speed", "freeze", "no_damage", "no_death", "stamina", "mp", "no_roll",
           "all_damage", "all_death", "ai_off", "one_hit", "new_ng", "new_items", "inf_items", "noclip", "start_pbwt", "start_pwwt", "tgt_freeze") + tuple(HITBOX_FLAGS)
 
 
@@ -5296,7 +5310,7 @@ class Engine:
                 "no_roll": self.no_roll.want["roll"], "new_ng": self.new_game.armed, "new_items": self.new_items.armed,
                 "start_pbwt": self.start_tendency.level == "Pure Black",
                 "start_pwwt": self.start_tendency.level == "Pure White",
-                "speed": self.speed.on, **{a: self.hitboxes.on(a) for a in HITBOX_FLAGS}}
+                "speed": self.speed.on, "freeze": self.speed.frozen, **{a: self.hitboxes.on(a) for a in HITBOX_FLAGS}}
 
     def _action(self, name):
         c, e = self.cheats, self.extras
@@ -5328,7 +5342,7 @@ class Engine:
                 "hp_full": lambda: set_hp(self.mem, self.require_offline, 100),
                 "save_pos": self.position.save, "load_pos": self.position.load,
                 "speed": self.speed.toggle, "speed_up": self.speed.faster,
-                "speed_down": self.speed.slower, "new_ng": self.new_game.toggle, "inf_items": self.infinite.toggle, "noclip": self.noclip.toggle, "new_items": self.new_items.toggle,
+                "speed_down": self.speed.slower, "freeze": self.speed.freeze, "new_ng": self.new_game.toggle, "inf_items": self.infinite.toggle, "noclip": self.noclip.toggle, "new_items": self.new_items.toggle,
                 "start_pbwt": lambda: self.start_tendency.toggle("Pure Black"),
                 "start_pwwt": lambda: self.start_tendency.toggle("Pure White"),
                 "to_title": lambda: return_to_title(self.mem, self.require_offline),
@@ -6441,11 +6455,11 @@ class Window:
         self.start_text = tk.StringVar(value="")
         ttk.Label(box, textvariable=self.start_text, foreground="#8a8a8a").grid(row=5, column=0, sticky="w", pady=(4, 0))
         self.sw_weapon_chosen()
-        for line, action in enumerate(("speed", "speed_up", "speed_down", "skip_tutorial", "to_title"), start=1):
+        for line, action in enumerate(("speed", "speed_up", "speed_down", "freeze", "skip_tutorial", "to_title"), start=1):
             self.action_row(frame, line, action, pady=(10, 0) if line == 1 else 0)
         self.path = tk.StringVar(value=self.settings.get("game") or "Game program: not chosen yet")
-        ttk.Label(frame, textvariable=self.path, wraplength=380).grid(row=6, column=0, columnspan=3, sticky="w", pady=(10, 2))
-        ttk.Button(frame, text="Choose Soulbrandt.exe...", command=self.choose).grid(row=7, column=0, sticky="w")
+        ttk.Label(frame, textvariable=self.path, wraplength=380).grid(row=7, column=0, columnspan=3, sticky="w", pady=(10, 2))
+        ttk.Button(frame, text="Choose Soulbrandt.exe...", command=self.choose).grid(row=8, column=0, sticky="w")
 
     def paint_tabs(self, book, hover=None):
         """The tab buttons: red when chosen, grey when pointed at, dark otherwise."""
