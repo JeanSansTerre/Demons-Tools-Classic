@@ -4,12 +4,12 @@ A cheat and training window for **Demon's Souls (US, BLUS30443)** running in **S
 recompilation). It is meant for offline play, practice and speedrun preparation.
 
 The app only reads and writes the game's data in memory, and it works with a stock Soulbrandt (tested with 0.2.1). It
-never injects anything into the game. The hitbox view is the one part that runs inside the game: an optional Soulbrandt
-plugin, which you install with a button and then allow in Soulbrandt yourself.
+never injects anything into the game. The one part that runs inside the game is the optional game mod, a Soulbrandt plugin
+for the hidden views and for repeating enemy attacks: you install it with a button, then allow it in Soulbrandt yourself.
 
 > **Offline only.** The app refuses to change anything while the game is online. Back up your save before using
 > anything that edits your character or inventory. Use it at your own risk.
-<img width="539" height="805" alt="Capture d&#39;écran 2026-12-13 192140" src="https://github.com/user-attachments/assets/f399750c-8c5a-4f3f-b8bd-61cbe4ab5558" />
+<img width="539" alt="The app's window, on the Cheats tab" src="docs/app-window.png" />
 
 ## Use
 
@@ -70,9 +70,9 @@ anywhere. These are the game's own menus: you pay as usual, and close them with 
 
 **Debug**: hitboxes, navmesh, event triggers and more, drawn in the game: see below.
 
-**Settings**: where Soulbrandt is, the game mod, test builds.
-
 **Hotkeys**: every action with its key.
+
+**Settings**: where Soulbrandt is, the game mod, test builds.
 
 ## Hidden views in the game
 
@@ -159,7 +159,7 @@ no other packages: double-click `Demons_Tools_Classic.pyw`.
 **Publishing a version:** write what is new in `RELEASE_NOTES.md` on `main`, then on GitHub choose **Actions, Release,
 Run workflow**, tick **release** and run it. The workflow in `.github/workflows/release.yml` picks the next version number
 (or the one you type, such as `1.1.0`), puts it into the program, builds the exe on a Windows machine with the icon and
-pictures packed inside, and publishes the release with those notes and the exe as its only file. The in-app update button
+the game mod packed inside, and publishes the release with those notes and the exe as its only file. The in-app update button
 downloads that exe.
 
 **Test builds:** every push to `main` replaces the `latest-test` pre-release with a new test build, numbered like
@@ -175,7 +175,7 @@ x86_64-w64-mingw32-gcc -std=gnu11 -Wall -Wextra -O2 -shared -static-libgcc -s -W
 ```
 
 To build the exe yourself, double-click `build_exe.bat` on Windows. It installs PyInstaller and writes
-`dist\Demons_Tools_Classic.exe`, with the icon and pictures inside. The program saves its settings in the folder the
+`dist\Demons_Tools_Classic.exe`, with the icon and the game mod inside. The program saves its settings in the folder the
 exe is in.
 
 ## License
