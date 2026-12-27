@@ -4809,6 +4809,203 @@ def start_game(path, popen=subprocess.Popen, debug_menu=False):
         raise CheatError("could not start %s: %s" % (path, e))
 
 
+# ---------------------------------------------------------------- hitbox view
+
+HITBOX_DLL = os.path.join(BUNDLE_DIR, "plugin", "hitboxes.dll")       # the one that comes with this version
+HITBOX_NATIVE = "plugins\\hitboxes\\hitboxes.dll"                     # where it goes in Soulbrandt's mods folder
+HITBOX_KEYS = "F6 characters, F7 attacks, F8 wireframe or filled, F5 hidden by walls and bodies or not"
+
+
+def soulbrandt_data_dir(game=None, env=os.environ):
+    """Where Soulbrandt keeps its settings and mods, chosen the way it does; None when it has never run."""
+    if env.get("DES_DATA_DIR"):
+        return env["DES_DATA_DIR"]
+    if game and os.path.isfile(os.path.join(os.path.dirname(game), "portable.txt")):
+        return os.path.join(os.path.dirname(game), "data")
+    old = os.path.join(env.get("APPDATA") or "", "DemonsSoulsRecomp", "DemonsSouls")    # an earlier version's
+    for folder in (old, os.path.join(env.get("LOCALAPPDATA") or "", "Soulbrandt")):
+        try:
+            if os.path.isabs(folder) and os.listdir(folder):
+                return folder
+        except OSError:
+            pass
+    return None
+
+
+def file_sum(path):
+    """A file's SHA-256, or None when it can't be read."""
+    import hashlib
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def replace_file(path, data):
+    """Write a whole file, or leave the old one as it was."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".new", "wb") as f:
+        f.write(data)
+    try:
+        os.replace(path + ".new", path)
+    except OSError:
+        os.remove(path + ".new")
+        raise
+
+
+class HitboxPlugin:
+    """The plugin that makes the game draw its hitboxes: its file in Soulbrandt's mods folder, and its lines in the mod
+    profile there (soulbrandt.me3, a TOML file). The player's own mods stay as they are. Soulbrandt only loads the
+    plugin once the player has allowed that very file in its Mods window: that is left to them, never done here."""
+
+    LOCKED = "Close the game first, then try again."
+
+    def __init__(self, data_dir, source=HITBOX_DLL, env=os.environ):
+        self.source = source
+        self.allowed_list = os.path.join(data_dir, "plugins_allowed.txt")
+        self.mods = env.get("DES_MODS_DIR") or os.path.join(data_dir, "mods")
+        named = env.get("DES_MODS_PROFILE")
+        self.profile = named if named and os.path.isfile(named) else os.path.join(self.mods, "soulbrandt.me3")
+        self.dll = os.path.join(self.mods, *HITBOX_NATIVE.split("\\"))
+
+    def state(self):
+        """"missing" (nothing to install in this copy of the app), "absent", "old" (another version of the plugin),
+        "new" (the player hasn't allowed it yet) or "allowed"."""
+        mine, there = file_sum(self.source), file_sum(self.dll)
+        if not mine:
+            return "missing"
+        if not there or not self.listed(self.read_profile()[1]):
+            return "absent"
+        if there != mine:
+            return "old"
+        try:
+            with open(self.allowed_list, encoding="utf-8", errors="replace") as f:
+                sums = [line.split()[0].lower() for line in f if line.strip()]
+        except OSError:
+            sums = []
+        return "allowed" if mine in sums else "new"
+
+    # ---- the profile
+
+    def parse(self, raw):
+        try:
+            import tomllib
+        except ImportError:
+            raise CheatError("This needs Python 3.11 or newer (or the exe).")
+        try:
+            return tomllib.loads(raw.decode("utf-8-sig"))
+        except ValueError:
+            raise CheatError("Soulbrandt's mod profile can't be read, so it was left alone: %s" % self.profile)
+
+    def read_profile(self):
+        """The profile as written and as understood; (None, {}) when there is none."""
+        try:
+            with open(self.profile, "rb") as f:
+                raw = f.read()
+        except FileNotFoundError:
+            return None, {}
+        return raw, self.parse(raw)
+
+    def is_ours(self, native):
+        path = str(native.get("path") or native.get("source") or "").replace("/", "\\")
+        full = lambda p: os.path.normcase(os.path.normpath(os.path.join(os.path.dirname(self.profile),
+                                                                        p.replace("\\", os.sep))))
+        return bool(path) and full(path) == os.path.normcase(os.path.normpath(self.dll))
+
+    @staticmethod
+    def natives(profile):
+        return [n for key in ("natives", "native") for n in profile.get(key) or [] if isinstance(n, dict)]
+
+    def listed(self, profile):
+        return any(self.is_ours(n) for n in self.natives(profile))
+
+    def native_path(self):
+        """The file as the profile names it: from its own folder, or in full when the profile is somewhere else."""
+        beside = os.path.normcase(os.path.dirname(self.profile)) == os.path.normcase(self.mods)
+        return HITBOX_NATIVE if beside else self.dll
+
+    def lines(self, key="natives"):
+        return "[[%s]]\npath = '%s'\n" % (key, self.native_path())
+
+    def mods_on(self):
+        """The mods that are on in the Mods window's own list, the first one first. A mod listed twice counts once."""
+        found = {}
+        try:
+            with open(os.path.join(self.mods, "load_order.txt"), encoding="utf-8-sig") as f:
+                for line in f:
+                    word, _, name = line.strip().replace("\t", " ", 1).partition(" ")
+                    if word.lower() in ("on", "off") and name.strip():
+                        found.setdefault(name.strip(), word.lower() == "on")
+        except OSError:
+            pass
+        return [name for name, on in found.items() if on]
+
+    def new_profile(self, mods):
+        """A profile takes the place of the Mods window's list, so it holds the mods that are on there. The last one
+        wins in a profile, the first one in that list."""
+        text = 'profileVersion = "v1"\n\n[[supports]]\ngame = "demonssouls"\n\n'
+        for name in reversed(mods):
+            text += "[[packages]]\npath = %s\n\n" % json.dumps(name, ensure_ascii=False)
+        return (text + self.lines()).encode("utf-8")
+
+    # ---- what the buttons do
+
+    def install(self):
+        """Put this version's file in place, and list it if it isn't. Returns the player's mods now in the profile."""
+        moved = []
+        raw, profile = self.read_profile()              # first: a profile that can't be read stops everything
+        with open(self.source, "rb") as f:
+            dll = f.read()
+        written = None                                  # what the profile becomes; None: it stays as it is
+        if raw is None:
+            moved = self.mods_on()
+            written = self.new_profile(moved)
+        elif not self.listed(profile):
+            key = "native" if "native" in profile else "natives"
+            end = "\r\n" if b"\r\n" in raw else "\n"
+            written = raw + (end * 2 + self.lines(key).replace("\n", end)).encode("utf-8")
+            after = self.parse(written)
+            if self.natives(after)[:-1] != self.natives(profile) or not self.listed(after):
+                raise CheatError("Soulbrandt's mod profile was left alone: add the plugin to it yourself.")
+        try:
+            if file_sum(self.dll) != file_sum(self.source):
+                replace_file(self.dll, dll)
+            if written is not None:
+                replace_file(self.profile, written)
+        except PermissionError:
+            raise CheatError(self.LOCKED)
+        return moved
+
+    def remove(self):
+        """Take the file and its lines away again. A profile that only exists for the plugin goes too, which gives the
+        Mods window its own list back."""
+        raw, profile = self.read_profile()
+        try:
+            if raw is not None and self.listed(profile):
+                if profile in [self.parse(self.new_profile(mods)) for mods in (self.mods_on(), [])]:
+                    left = None
+                else:
+                    lines = r"\s*\[\[natives?\]\]\s*?\n\s*path\s*=\s*'%s'[ \t]*(?=\r?\n|$)" % re.escape(self.native_path())
+                    left = re.sub(lines.encode("utf-8"), b"", raw, count=1)
+                    if self.natives(self.parse(left)) != [n for n in self.natives(profile) if not self.is_ours(n)]:
+                        raise CheatError("Take the plugin out of Soulbrandt's mod profile yourself: %s" % self.profile)
+            if os.path.exists(self.dll):
+                os.remove(self.dll)                     # first: the game holds it while it runs
+                try:
+                    os.rmdir(os.path.dirname(self.dll))
+                    os.rmdir(os.path.dirname(os.path.dirname(self.dll)))
+                except OSError:                         # something else is in there
+                    pass
+            if raw is not None and self.listed(profile):
+                if left is None:
+                    os.remove(self.profile)
+                else:
+                    replace_file(self.profile, left)
+        except PermissionError:
+            raise CheatError(self.LOCKED)
+
+
 # ---------------------------------------------------------------- hotkeys
 
 MODIFIERS = (("Ctrl", 0x11), ("Shift", 0x10), ("Alt", 0x12))
@@ -6067,6 +6264,63 @@ class Window:
         both.grid(row=0, column=3, rowspan=len(WORLDS), sticky="n", padx=(16, 0))
         self.action_button(both, "all_pbwt", width=16).pack()
         self.action_button(both, "all_pwwt", width=16).pack(pady=(4, 0))
+        hits = ttk.LabelFrame(frame, text="HITBOXES IN THE GAME", padding=6)
+        hits.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        self.hitbox_button = ttk.Button(hits, text="Install", width=12, command=self.hitbox_clicked)
+        self.hitbox_button.grid(row=0, column=0, sticky="nw", padx=(0, 10))
+        self.hitbox_text = tk.StringVar(value="")
+        ttk.Label(hits, textvariable=self.hitbox_text, wraplength=290, justify="left").grid(row=0, column=1, sticky="w")
+        ttk.Label(hits, text=HITBOX_KEYS + ".", wraplength=390, justify="left", foreground="#8a8a8a").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.hitbox_state, self.hitbox_updated, self.hitbox_tick = None, False, 0
+        self.show_hitboxes()
+
+    def hitbox_plugin(self):
+        folder = soulbrandt_data_dir(self.settings.get("game"))
+        return HitboxPlugin(folder) if folder else None
+
+    def show_hitboxes(self):
+        """Where the hitbox plugin stands. One that is installed is brought up to date by itself: a new version of the
+        app may come with a new version of it."""
+        try:
+            plugin = self.hitbox_plugin()
+            state = plugin.state() if plugin else "unknown"
+            if state == "old":
+                try:
+                    plugin.install()
+                    self.hitbox_updated, state = True, plugin.state()
+                    log("hitbox plugin updated")
+                except CheatError as e:
+                    if str(e) != plugin.LOCKED:
+                        raise
+            text = {"unknown": "Start Soulbrandt once first: its folder was not found.",
+                    "missing": "This copy of the app came without the plugin.",
+                    "absent": "Not installed. The game goes offline while it is on.",
+                    "old": "A new version is ready. It installs itself once the game is closed.",
+                    "new": "%s Now start Soulbrandt, open Mods (F1), choose hitboxes.dll under Plugins, then I trust it "
+                           "and Restart now." % ("Updated." if self.hitbox_updated else "Installed."),
+                    "allowed": "Installed and allowed. Press the keys below while you play."}[state]
+        except (CheatError, OSError) as e:
+            state, text = "error", str(e)
+        self.hitbox_state = state
+        self.hitbox_text.set(text)
+        self.hitbox_button.configure(text="Remove" if state in ("old", "new", "allowed") else "Install",
+                                     state="normal" if state in ("absent", "old", "new", "allowed") else "disabled")
+
+    def hitbox_clicked(self):
+        try:
+            plugin = self.hitbox_plugin()
+            if self.hitbox_state == "absent":
+                moved = plugin.install()
+                self.message.set("Hitbox view installed. Allow it in Soulbrandt's Mods window (F1).%s" % (
+                    " Your mods stay on; to turn one on or off there, remove the hitbox view first." if moved else ""))
+            else:
+                plugin.remove()
+                self.message.set("Hitbox view removed.")
+            self.hitbox_updated = False
+        except (CheatError, OSError) as e:
+            self.message.set("Error: %s" % e)
+        self.show_hitboxes()
 
     def build_game(self, frame):
         tk, ttk = self.tk, self.ttk
@@ -6323,6 +6577,7 @@ class Window:
                 path = self.choose()
         if not path:
             return self.message.set("No game chosen. Use \"Choose Soulbrandt.exe...\" on the Game tab.")
+        self.show_hitboxes()                        # brings an older hitbox plugin up to date before the game loads it
         try:
             self.launch(path)
             self.message.set("Starting %s" % path)
@@ -6709,6 +6964,9 @@ class Window:
         if self.target_window is not None:
             self.remember_window(self.target_window, "target_position")
         self.show_my_hp()
+        self.hitbox_tick += 1
+        if self.hitbox_tick % 20 == 0:              # every 2 seconds: allowed, or the game closed, in the meantime
+            self.show_hitboxes()
         if self.magic_window is not None:
             self.show_magic()
             self.remember_window(self.magic_window, "magic_position")
