@@ -110,7 +110,7 @@ jobs:
       - name: Build the exe
         run: |
           python -m pip install --upgrade pyinstaller
-          python -m PyInstaller --noconfirm --onefile --windowed --name Demons_Tools_Classic --icon Demons_Tools_Classic.ico --add-data "Demons_Tools_Classic.ico;." --add-data "images;images" --add-data "plugin/hitboxes.dll;plugin" Demons_Tools_Classic.pyw
+          python -m PyInstaller --noconfirm --onefile --windowed --name Demons_Tools_Classic --icon Demons_Tools_Classic.ico --add-data "Demons_Tools_Classic.ico;." --add-data "plugin/hitboxes.dll;plugin" Demons_Tools_Classic.pyw
 
       - name: Keep the exe with this run
         if: env.TEST_BUILD != 'true' && github.event_name != 'release'

@@ -29,6 +29,7 @@ FLAGS_LOW = 0x314       # low half of the 64-bit flags at +0x310
 HP = 0x3C4              # HP, max HP, MP, max MP, stamina, max stamina
 NO_DAMAGE = 0x4
 NO_DEAD = 0x10          # hits cannot take HP below 1
+NO_STAGGER = 0x8000     # the game's "EventSuperArmor": hits hurt, but don't interrupt (run on its own code, 2026-12-27)
 GAME_DATA = 0x01B4EF9C   # pointer to the game's data
 NG_CYCLE = 0x34          # 0 = NG ... 5 = NG+5, the game's own maximum
 NG_MAX = 5
@@ -60,8 +61,10 @@ SPEED_BLOCK = SPEED_BASE - 0x8000
 SPEED_COPY = 0x01D2FE00         # unused memory
 SPEED_WORDS = 70                # size of the block
 SPEED_DT = (FRAME_TIME - SPEED_BLOCK) // 4      # which word is the frame time
-SPEED_MIN, SPEED_MAX = 0.25, 5.0
-SPEED_CHOICES = (0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0)
+SPEED_CHOICES = (0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0)
+# Frozen: not quite zero, because game code that divides by the frame time would break. A thousandth: one second of
+# the game takes about 17 minutes. (Much smaller, and rounding in the positions would look like real movement.)
+SPEED_FROZEN = 0.001
 # No roll: a Circle release picks a roll or the backstep from the stick, by comparing it
 # with these two values. Changed like this, no comparison ever passes. The time Circle
 # must be held to run (a third value, 0.4 s) is not touched.
@@ -375,7 +378,7 @@ def characters(mem):
 class Cheats:
     def __init__(self, mem, require_offline):
         self.mem, self.require_offline = mem, require_offline
-        self.you = {NO_DAMAGE: False, NO_DEAD: False}
+        self.you = {NO_DAMAGE: False, NO_DEAD: False, NO_STAGGER: False}
         self.all = {NO_DAMAGE: False, NO_DEAD: False}
         self.mine = set()   # (character, bit) pairs that we set
 
@@ -386,7 +389,7 @@ class Cheats:
         self.mine = {(c, bit) for c, bit in self.mine if c in found}
         for c in found:
             flags = new = self.mem.words(c + FLAGS_LOW, 1)[0]
-            for bit in (NO_DAMAGE, NO_DEAD):
+            for bit in self.you:
                 if self.all.get(bit) or (c == player and self.you[bit]):
                     if not new & bit:
                         new |= bit
@@ -416,6 +419,7 @@ class Cheats:
         player, found = characters(self.mem)
         hp, max_hp, mp, max_mp, _, max_stamina = self.mem.words(player + HP, 6)
         on = [n for n, v in (("no death", self.you[NO_DEAD]), ("no damage", self.you[NO_DAMAGE]),
+                             ("infinite poise", self.you[NO_STAGGER]),
                              ("all no death", self.all[NO_DEAD]), ("all no damage", self.all[NO_DAMAGE])) if v]
         return "HP %d/%d  MP %d/%d  max stamina %d | %d characters | on: %s" % (
             hp, max_hp, mp, max_mp, max_stamina, len(found), ", ".join(on) or "nothing")
@@ -629,14 +633,12 @@ def as_word(value):
 
 
 def snap_speed(factor):
-    """The nearest speed on offer: quarters below 1x, halves above."""
-    factor = min(SPEED_MAX, max(SPEED_MIN, factor))
-    step = 0.25 if factor < 1 else 0.5
-    return 1.0 + math.floor((factor - 1.0) / step + 0.5) * step
+    """The nearest speed on offer (the faster one when it is halfway)."""
+    return min(SPEED_CHOICES, key=lambda choice: (abs(choice - factor), -choice))
 
 
-def saved_speed():
-    value = load_settings().get("speed")
+def saved_speed(action="speed"):
+    value = load_settings().get(action)
     if isinstance(value, (int, float)) and math.isfinite(value):
         return snap_speed(value)
     return 2.0
@@ -649,13 +651,19 @@ class Speed:
         self.mem = mem
         self.chosen = chosen    # the number in the box (remembered between runs)
         self.on = False         # its tick
+        self.frozen = False     # the Freeze tick, which wins over the speed
         self.applied = False    # the game is looking at our copy
 
     @property
     def wanted(self):
+        if self.frozen:
+            return SPEED_FROZEN
         return self.chosen if self.on else 1.0
 
     def _message(self):
+        if self.frozen:
+            return "Game frozen: %s once you untick Freeze game" % (
+                "%.2fx" % self.chosen if self.on else "normal speed")
         if self.on:
             return "Game speed %.2fx" % self.chosen
         return "Game speed set to %.2fx: tick Game speed to use it" % self.chosen
@@ -666,18 +674,25 @@ class Speed:
 
     def toggle(self):
         self.on = not self.on
-        return self._message() if self.on else "Game speed OFF (normal)"
+        return self._message() if self.on or self.frozen else "Game speed OFF (normal)"
+
+    def freeze(self):
+        self.frozen = not self.frozen
+        return self._message() if self.on or self.frozen else "Game running again"
+
+    def _step(self, by):
+        self.on = True
+        at = SPEED_CHOICES.index(self.chosen) + by
+        return self.set(SPEED_CHOICES[min(max(at, 0), len(SPEED_CHOICES) - 1)])
 
     def faster(self):
-        self.on = True
-        return self.set(self.chosen + (0.25 if self.chosen < 1 else 0.5))
+        return self._step(1)
 
     def slower(self):
-        self.on = True
-        return self.set(self.chosen - (0.25 if self.chosen <= 1 else 0.5))
+        return self._step(-1)
 
     def _refuse(self, why):
-        self.on = False
+        self.on = self.frozen = False
         raise Refused("Game speed switched off: " + why)
 
     def restore(self):
@@ -712,6 +727,71 @@ class Speed:
         if slot == SPEED_BASE:
             self.mem.poke(SPEED_SLOT, ours)     # last: the copy is complete
         self.applied = True
+
+    def off(self):
+        self.on = self.frozen = False
+        if self.applied:
+            self.restore()
+
+
+# Each character's own speed. The developers left it in for their debug menu ("Debug Play Speed"): the part of the
+# movement object that plays the animations multiplies the frame time by it. Steps, attacks and rolls all move the
+# character through their animations, so all of them follow; falling and turning don't.
+ANIMATIONS, PLAY_SPEED = 0x8, 0x44      # in the movement object: that part; in it: the speed (1.0 normally)
+
+
+class CharacterSpeed:
+    """The speed of you alone, or of everyone else, on top of the game speed."""
+    EVERY = 0.2         # seconds: someone new gets the speed this soon
+
+    def __init__(self, mem, name, yours, chosen=2.0):
+        self.mem, self.name, self.yours = mem, name, yours
+        self.chosen = chosen    # the number in the box (remembered between runs)
+        self.on = False
+        self.applied = False    # someone may have a speed of ours
+
+    def _message(self):
+        return "%s %.2fx%s" % (self.name, self.chosen, "" if self.on else ": tick it to use it")
+
+    def set(self, factor):
+        self.chosen = snap_speed(factor)
+        return self._message()
+
+    def toggle(self):
+        self.on = not self.on
+        return self._message() if self.on else "%s OFF (normal)" % self.name
+
+    def step(self, by):
+        self.on = True
+        at = SPEED_CHOICES.index(self.chosen) + by
+        return self.set(SPEED_CHOICES[min(max(at, 0), len(SPEED_CHOICES) - 1)])
+
+    def active(self):
+        return self.on or self.applied
+
+    def update(self):
+        self.put(self.chosen if self.on else 1.0)
+        self.applied = self.on and self.chosen != 1
+
+    def put(self, speed):
+        player, found = characters(self.mem)
+        wanted = as_word(speed)
+        ours = [as_word(choice) for choice in SPEED_CHOICES]
+        for c in [player] if self.yours else [c for c in found if c != player]:
+            try:
+                motion = self.mem.words(c + MOTION, 1)[0]
+                part = self.mem.words(motion + ANIMATIONS, 1)[0] if pointer_ok(motion) else 0
+                if not pointer_ok(part):
+                    continue
+                now = self.mem.words(part + PLAY_SPEED, 1)[0]
+                if now != wanted and now in ours:       # anything else isn't a speed
+                    self.mem.poke(part + PLAY_SPEED, wanted)
+            except CheatError:
+                continue
+
+    def restore(self):
+        self.put(1.0)
+        self.applied = False
 
     def off(self):
         self.on = False
@@ -832,7 +912,7 @@ class InfiniteItems:
     def toggle(self):
         self.want = not self.want
         self.keep = {}
-        return "Infinite consumables and arrows %s" % ("ON" if self.want else "OFF")
+        return "Infinite items and arrows %s" % ("ON" if self.want else "OFF")
 
     def off(self):
         self.want, self.keep = False, {}
@@ -1716,6 +1796,9 @@ def warp_list():
 
 WARPS = warp_list()
 WARP = {name: (area, point) for name, area, point in WARPS}
+OWN_SPOTS = "Your own spots"
+WARP_GROUPS = (("Nexus and tutorial", ("Nexus", "Tutorial")),) + tuple(     # the list on the left, and how its places begin
+    ("%d. %s" % (world, place), ("%d-" % world,)) for world, (_, _, place, _) in enumerate(STAGES, 1))
 FOG_SPOTS = {name: {"area": GATES[boss][0], "pos": list(GATES[boss][1]), "yaw": GATES[boss][2]}
              for name, _, point in WARPS if point is None
              for boss in GATES if name.endswith("  %s fog gate" % boss)}
@@ -1803,6 +1886,11 @@ def warp_to_spot(mem, require_offline, spot):
     return player
 
 
+def playing_cutscene(mem):
+    remo = mem.words(REMO_MAN, 1)[0]
+    return pointer_ok(remo) and any(mem.words(remo + at, 1)[0] for at in REMO_SLOTS)
+
+
 def arrived(mem, area):
     """In that map, nothing loading, no cutscene."""
     try:
@@ -1810,10 +1898,103 @@ def arrived(mem, area):
             return False
         if mem.words(game_manager(mem) + NEXT_AREA, 1)[0] != 0xFFFFFFFF:
             return False
-        remo = mem.words(REMO_MAN, 1)[0]
-        return not (pointer_ok(remo) and any(mem.words(remo + at, 1)[0] for at in REMO_SLOTS))
+        return not playing_cutscene(mem)
     except (CheatError, OSError):
         return False
+
+
+# ---------------------------------------------------------------- shops, storage and the blacksmith
+# Every menu page of the game waits for its variable in the menu system to become 1, and puts it back to 0 when it
+# closes. The people you talk to only set that variable (and what the page should show), so the app can do the same
+# from anywhere. The values are what the game's own functions leave behind: 0x00870408 (buy), 0x00876908 (repair),
+# 0x0087FCD0 (upgrade), 0x008BC790 / 0x008BC750 (spells / miracles), 0x00837410 / 0x00833330 (storage),
+# 0x007DC7A0 (level up), 0x008B0A08 / 0x008B09D8 (memorize spells / miracles).
+
+MENU_STOCK = 0xB94              # in the menu system: first and last line of the shop's stock (ShopLineupParam)
+MENU_TITLE = 0xDF4              # ... three words for the page's title bar
+MENU_TITLED = 0xE00             # ... byte: show that title bar
+MENU_CLOSE = 0x88               # variable: "close the open page now"
+SMITH_LEVEL = 0xB4              # saved character, 2 bytes: which upgrades the smith does (set at each talk)
+# What the game itself looks at to know that some page is open (0x00720F80): any of these variables set.
+# CHOICE_PAGE only counts when it is 1 or 2.
+OPEN_PAGES = (2, 3, 5, 8, 11, 12, 13, 17, 18, 23, 24, 25, 26, 27, 31, 32, 33, 35, 36, 40, 45, 46, 47, 49, 51, 53, 56,
+              125, 170)
+CHOICE_PAGE = 9
+
+# kind of page: (its variable, other variables to set, title words)
+PAGES = {
+    "buy": (11, (), (5006, 20001, 77)),
+    "repair": (12, (), (5005, 20002, 77)),
+    "upgrade": (13, (), (5005, 20003, 77)),
+    "spell": (24, (58, 62), (5007, 20006, 77)),
+    "miracle": (46, (), (5009, 20005, 77)),
+    "take": (26, (), None),
+    "store": (49, (), None),
+    "level": (23, (), (5010, 14000, 77)),
+    "memorize_spell": (25, (), None),
+    "memorize_miracle": (45, (), None),
+}
+# (name, kind of page, stock lines or smith level). The stock is all that the person ever sells: the game adds the
+# later parts as you progress.
+SHOPS = (
+    ("Dregling Merchant (Boletaria)", "buy", (1000, 1199)),
+    ("Filthy Man (Stonefang)", "buy", (5000, 5099)),
+    ("Once Royal Mistress (Latria)", "buy", (2000, 2099)),
+    ("Graverobber Blige (Shrine of Storms)", "buy", (3000, 3049)),
+    ("Filthy Woman (Valley of Defilement)", "buy", (4000, 4099)),
+    ("Patches, the Hyena", "buy", (6000, 6299)),
+    ("Blacksmith Boldwin", "buy", (9000, 9099)),
+    ("Spells: Freke's Apprentice", "spell", (7000, 7049)),
+    ("Spells: Sage Freke", "spell", (7050, 7099)),
+    ("Spells: Yuria, the Witch", "spell", (7100, 7149)),
+    ("Miracles: Disciple of God", "miracle", (8000, 8049)),
+    ("Miracles: Saint Urbain", "miracle", (8050, 8099)),
+)
+SERVICES = {                    # action: (name, kind of page, smith level)
+    "take_items": ("Storage: take items", "take", None),
+    "store_items": ("Storage: put items in", "store", None),
+    "repair_menu": ("Repair", "repair", None),
+    "upgrade_boldwin": ("Upgrade weapons: Boldwin", "upgrade", 1),
+    "upgrade_ed": ("Upgrade weapons: Ed", "upgrade", 2),       # 2: boss soul weapons too, 0: before he has the soul
+    "level_up": ("Level up", "level", None),
+    "memorize_spells": ("Memorize spells", "memorize_spell", None),
+    "memorize_miracles": ("Memorize miracles", "memorize_miracle", None),
+}
+
+
+def saved_shop():
+    name = load_settings().get("shop")
+    return name if name in [s[0] for s in SHOPS] else SHOPS[0][0]
+
+
+def open_page(mem, require_offline, name, kind, what):
+    """Open one of the game's menu pages, as talking to the person who has it does."""
+    _, person, _ = ready_character(mem, require_offline)
+    if playing_cutscene(mem):
+        raise CheatError("a cutscene is playing: try again after it")
+    menu = mem.words(MENU, 1)[0]
+    if not pointer_ok(menu):
+        raise CheatError("game not ready")
+    var = lambda n: menu + MENU_VAR + 4 * n
+    values = mem.words(var(0), max(OPEN_PAGES) + 1)
+    if any(values[n] for n in OPEN_PAGES) or values[CHOICE_PAGE] in (1, 2):
+        raise CheatError("a menu or message is already open in the game: close it first")
+    page, others, title = PAGES[kind]
+    if kind == "upgrade":
+        level = mem.words(person + SMITH_LEVEL, 1)[0]
+        mem.poke(person + SMITH_LEVEL, what << 16 | level & 0xFFFF)
+    elif what:
+        mem.poke(menu + MENU_STOCK, what[0])
+        mem.poke(menu + MENU_STOCK + 4, what[1])
+    if title:
+        for i, word in enumerate(title):
+            mem.poke(menu + MENU_TITLE + 4 * i, word)
+        mem.poke_byte(menu + MENU_TITLED, 1)
+    mem.poke(var(MENU_CLOSE), 0)            # a request left over would close the page at once
+    for n in others:
+        mem.poke(var(n), 1)
+    mem.poke(var(page), 1)                  # last: this opens it
+    return "%s: open in the game" % name
 
 
 # ---------------------------------------------------------------- event flags (read only)
@@ -4248,14 +4429,21 @@ def floats_at(mem, address, count):
 # (42 -> 27, 28 -> 16) and the plague effect came when it went below 0 (10 -> -5).
 METERS = {"Bleed": 0x3F0, "Poison": 0x3E8, "Plague": 0x3EC}      # bleed sits after plague (seen falling ~20 per Crescent Falchion hit)
 IMMUNE = 999
+# Poise. Each hit adds the HP it took to a count; when the count reaches the enemy's limit, the enemy staggers and the
+# count starts again at 0. When the timer runs out, some of the count is taken off and the timer starts again.
+# The game's file has only three kinds of enemy (NpcParam, 394 rows, read 2026-12-27): 364 with limit 0, 21 with 999
+# that lose 100 of the count every 0.1 s, and the 9 Mind Flayers, with 80 that never comes back. So it is a line of
+# text and not a bar.
+POISE_TIMER, POISE_COUNT = 0x2F0, 0x2F4
+POISE_ROW = 0x6C                # in the character's table of functions: the one that finds its parameters
+POISE_HOLDERS = {0x002BE568: 0x4A0, 0x002CEFB8: 0x668}      # that function -> where it looks in the character
+POISE_LIMIT = 0xAC              # in the parameters
+POISE_GIANT = 999               # the limit of enemies that ordinary hits never stagger
 TARGET_STATUS = {1007: "Poisoned", 1009: "Plagued", 3020: "Poisoned", 6135: "Plagued", 6001: "Bleeding"}      # 3020: the kunai poison on some enemies, not yet confirmed       # effect ids seen on a target; more once bleed, curse and plague are seen
 STATUS_COLOURS = {"Poisoned": "#3cb043", "Plagued": "#a455d6", "Bleeding": "#b03030"}
 BAR_WIDTH = 200
 BAR_COLOURS = {"HP": "#ff2d2d", "Bleed": "#8e2a2a", "Poison": "#3cb043", "Plague": "#a455d6"}
-BALL = 24
-BALL_FILES = {"spell": "ball_red.png", "miracle": "ball_blue.png", "empty": "ball_empty.png"}      # next to the program (or in a folder called images)
-BALL_COLOURS = {"spell": "#d03030", "miracle": "#3a78e0"}
-TARGET_BARS = ("HP", "Bleed", "Poison", "Plague")       # poise and status build-up bars come when their places are found
+TARGET_BARS = ("HP", "Poise", "Bleed", "Poison", "Plague")
 
 
 class Target:
@@ -4308,7 +4496,7 @@ class Target:
         if pointer_ok(motion):
             ai = bool(self.mem.words(motion + AI_AT, 1)[0] >> 24 & AI_BIT)
         return {"character": c, "hp": hp, "max_hp": max_hp, "ai": ai, "frozen": c in self.frozen,
-                "bars": dict([("HP", (hp, max_hp))] + [(n, self.meter(c, n)) for n in METERS]),
+                "bars": dict([("HP", (hp, max_hp)), ("Poise", self.poise(c))] + [(n, self.meter(c, n)) for n in METERS]),
                 "effects": self.effect_list(c)}
 
     def learn(self):
@@ -4331,6 +4519,22 @@ class Target:
         value = 0 if value > 100000 else value          # negative numbers: it already took
         top = self.top[(c, name)] = max(self.top.get((c, name), value), value)
         return value, top
+
+    def poise(self, c):
+        """(what is left before it staggers, its limit). A limit of 0: every hit staggers it. None: nothing does."""
+        if self.mem.words(c + FLAGS_LOW, 1)[0] & NO_STAGGER:        # a scripted moment
+            return None, None
+        try:
+            find = self.mem.words(self.mem.words(self.mem.words(c, 1)[0] + POISE_ROW, 1)[0], 1)[0]
+            holder = self.mem.words(c + POISE_HOLDERS[find], 1)[0] if find in POISE_HOLDERS else 0
+            row = self.mem.words(holder + 4, 1)[0] if pointer_ok(holder) else 0
+            limit = signed(self.mem.words(row + POISE_LIMIT, 1)[0]) if pointer_ok(row) else 0
+        except (CheatError, OSError):
+            limit = 0
+        if limit <= 0:
+            return 0, 0
+        count = signed(self.mem.words(c + POISE_COUNT, 1)[0])       # goes a little below 0 while it recovers
+        return max(0, min(limit, limit - count)), limit
 
     def effect_list(self, c):
         """The special effects on the target: [(id, state, counter)]; poison and the like show up here."""
@@ -4507,7 +4711,7 @@ def spell_list(mem):
 
 
 def learn_spell(mem, require_offline, spell_id):
-    """Learn a spell or miracle: status 2 (learned). Memorize it with Sage Freke, Yuria or Saint Urbain."""
+    """Learn a spell or miracle: status 2 (learned). Memorize it on the Menus tab."""
     require_offline()
     if not in_level(mem):
         raise CheatError("only in the game")
@@ -4533,114 +4737,7 @@ def learn_spell(mem, require_offline, spell_id):
     return "Learned"
 
 
-# Memorized spells and miracles (found 2026-12-04 by comparing snapshots around memorizing, un-memorizing and
-# casting-menu changes). In the saved character (person), for spells at +0x244 and for miracles at +0x270:
-#   +0 slots the character has, +8 how many are memorized, +12 slots used, +16 seven ids (-1 = empty).
-# The spell is also marked in the learned list: status 3 = memorized, 2 = learned. The spell or miracle in use
-# is person+0x29C, copied in the live character at +0x2F8 and +0x67C.
-MAGIC_BLOCKS = {"spell": 0x244, "miracle": 0x270}
-MAGIC_ENTRIES = 7
-SELECTED_AT, LIVE_SELECTED_AT = 0x29C, (0x2F8, 0x67C)
 EMPTY = 0xFFFFFFFF
-# slots each one takes (wiki; Soul Ray 1, Soul Arrow 1, Homing Soul Arrow 2 and Heal 1 were seen in game)
-MAGIC_COST = {1000: 1, 1001: 1, 1002: 1, 1003: 1, 1004: 3, 1005: 3, 1006: 1, 1007: 1, 1008: 2, 1009: 2, 1010: 1,
-              1011: 2, 1012: 1, 1013: 1, 1014: 2, 1015: 1, 1016: 2, 1017: 1, 1018: 3, 1019: 1, 1020: 2, 1021: 3,
-              2000: 2, 2001: 2, 2002: 2, 2003: 2, 2004: 1, 2005: 1, 2006: 1, 2007: 1, 2008: 1, 2009: 2, 2010: 1,
-              2011: 1}
-MAGIC_NAMES = dict(SPELL_LIST + MIRACLE_LIST)
-
-
-def magic_kind(spell_id):
-    return "spell" if spell_id < 2000 else "miracle"
-
-
-def magic_person(mem):
-    person = mem.words(mem.words(GAME_DATA, 1)[0] + PERSON, 1)[0]
-    if not pointer_ok(person):
-        raise CheatError("your character's data was not found")
-    return person
-
-
-def magic_block(mem, person, kind):
-    """(slots, count, used, [ids in the order they are kept, empty places left out]); refuses a block that does not
-    look like the one found, so that nothing is written into something else."""
-    base = person + MAGIC_BLOCKS[kind]
-    words = mem.words(base, 4 + MAGIC_ENTRIES)
-    slots, count, used, ids = words[0], words[2], words[3], words[4:]
-    ids = [i for i in ids if i != EMPTY]
-    if slots > MAGIC_ENTRIES or count != len(ids) or used > 3 * MAGIC_ENTRIES \
-            or any(not spell_ids_ok(i) or magic_kind(i) != kind for i in ids):
-        raise CheatError("the memorized %ss do not look as expected (slots %d, count %d, used %d, ids %s): nothing written"
-                         % (kind, slots, count, used, ids))
-    return slots, count, used, ids
-
-
-def magic_state(mem):
-    """What the character can memorize and what is memorized now:
-    {"spell"/"miracle": {"slots": n, "used": n, "list": [(id, name, cost, memorized)]}} (the learned ones only)."""
-    if not in_level(mem):
-        raise CheatError("only in the game")
-    person = magic_person(mem)
-    _, records = spell_list(mem)
-    state = {}
-    for kind in MAGIC_BLOCKS:
-        slots, count, used, ids = magic_block(mem, person, kind)
-        learned = sorted((r[1] for r in records if r[0] >= 2 and magic_kind(r[1]) == kind))
-        state[kind] = {"slots": slots, "used": used,
-                       "list": [(i, MAGIC_NAMES.get(i, str(i)), MAGIC_COST.get(i, 1), i in ids) for i in learned]}
-    state["selected"] = mem.words(person + SELECTED_AT, 1)[0]
-    return state
-
-
-def set_memorized(mem, require_offline, spell_id, on):
-    """Memorize or forget a learned spell or miracle the way the trainers do: the spell list status (3 / 2), the
-    memorized ids, how many there are and how many slots are used. The spell in use is moved if it was forgotten."""
-    require_offline()
-    if not in_level(mem):
-        raise CheatError("only in the game")
-    if not spell_ids_ok(spell_id):
-        raise CheatError("not a spell or miracle id")
-    kind, name = magic_kind(spell_id), MAGIC_NAMES.get(spell_id, str(spell_id))
-    person = magic_person(mem)
-    at, records = spell_list(mem)
-    index = next((i for i, r in enumerate(records) if r[1] == spell_id and r[0] >= 2), None)
-    if index is None:
-        raise CheatError("you have not learned %s yet (Items tab, Spell / Miracle)" % name)
-    slots, count, used, ids = magic_block(mem, person, kind)
-    cost = MAGIC_COST.get(spell_id, 1)
-    if on:
-        if spell_id in ids:
-            return "%s is already memorized" % name
-        if used + cost > slots:
-            raise CheatError("not enough %s slots for %s: it takes %d, %d free" % (kind, name, cost, max(0, slots - used)))
-        ids = [spell_id] + ids          # the game puts a new one first
-        used += cost
-    else:
-        if spell_id not in ids:
-            return "%s is not memorized" % name
-        ids = [i for i in ids if i != spell_id]
-        used = max(0, used - cost)
-    base = person + MAGIC_BLOCKS[kind]
-    for n in range(MAGIC_ENTRIES):
-        mem.poke(base + 16 + 4 * n, ids[n] if n < len(ids) else EMPTY)
-    mem.poke(base + 8, len(ids))
-    mem.poke(base + 12, used)
-    mem.poke(at + 4 + 16 * index, 3 if on else 2)
-    selected = mem.words(person + SELECTED_AT, 1)[0]
-    if not on and selected == spell_id:
-        others = ids or [i for k in MAGIC_BLOCKS for i in magic_block(mem, person, k)[3]]
-        selected = others[0] if others else EMPTY
-        mem.poke(person + SELECTED_AT, selected)
-        try:
-            player = characters(mem)[0]
-            for place in LIVE_SELECTED_AT:
-                if mem.words(player + place, 1)[0] == spell_id:
-                    mem.poke(player + place, selected)
-        except (CheatError, OSError):
-            pass
-    log("memorize %s (%d): %s, %s now %s, slots used %d of %d, in use %s"
-        % (name, spell_id, "on" if on else "off", kind, ids, used, slots, selected if selected != EMPTY else "none"))
-    return "%s %s (%d of %d %s slots used)" % (name, "memorized" if on else "forgotten", used, slots, kind)
 
 
 def add_one(mem, item_id, quantity, kind=KIND_WEAPON):
@@ -4680,6 +4777,159 @@ def add_one(mem, item_id, quantity, kind=KIND_WEAPON):
     return "Added to the inventory (slot %d)" % slot
 
 
+
+
+# ---------------------------------------------------------------- weapon wear, status ailments
+
+# In the saved character, for each equipment slot (0 left hand 1, 1 right hand 1, 2 left hand 2, 3 right hand 2):
+# the item's place in the inventory list, then its id. After them, which of its two slots each hand uses (0 or 1).
+EQUIP_PLACE, EQUIP_ID, HAND_IN_USE = 0x148, 0x1A8, {"left": 0x1A0, "right": 0x1A4}
+HAND_SLOTS = 4
+BARE_HANDS = 100300
+WEAPONS_AT = 0x0C               # in the parameter tables: the weapons (EquipParamWeapon)
+WEAPON_MAX_AT = 0x2A            # in a weapon's row: its full durability (16 bits)
+
+
+class Durability:
+    """The wear of the weapons and shields in your hands. The inventory keeps two words for each: its durability (0:
+    broken) and the wear counted so far. A hit adds 1 or 2 to the second, and each time it gets to 10 the first goes
+    down by 1. So putting the second back to 0 many times a second is enough for a weapon never to wear out."""
+
+    def __init__(self, mem, require_offline):
+        self.mem, self.require_offline = mem, require_offline
+        self.want, self.keep = False, {}
+
+    def toggle(self):
+        self.want, self.keep = not self.want, {}
+        return "Infinite durability %s" % ("ON" if self.want else "OFF")
+
+    def off(self):
+        self.want, self.keep = False, {}
+
+    def _person(self):
+        data = self.mem.words(GAME_DATA, 1)[0]
+        person = self.mem.words(data + PERSON, 1)[0] if pointer_ok(data) else 0
+        if not pointer_ok(person):
+            raise CheatError("game not ready")
+        return person
+
+    def held(self, person):
+        """{slot: (item id, address of its two words)} for the hand slots with a weapon or shield in them."""
+        places = self.mem.words(person + EQUIP_PLACE, HAND_SLOTS)
+        ids = self.mem.words(person + EQUIP_ID, HAND_SLOTS)
+        _, slots, array = self.mem.words(person + INV_AT + INV_LIST + 8, 3)
+        size, _, records = self.mem.words(person + INV_AT + VAR_TABLE + 8, 3)
+        if not (pointer_ok(array) and pointer_ok(records) and 0 < slots <= 4096 and 0 < size <= 4096):
+            raise CheatError("inventory not found")
+        found = {}
+        for slot, (place, ident) in enumerate(zip(places, ids)):
+            if ident in (EMPTY, BARE_HANDS) or place >= slots:
+                continue
+            kind, listed, _, record = self.mem.words(array + place * SLOT_SIZE, 4)
+            if kind == KIND_WEAPON and listed == ident and record < size:       # else: being changed right now
+                found[slot] = (ident, records + 8 * record)
+        return found
+
+    def update(self):
+        if not self.want:
+            return
+        if not in_level(self.mem):
+            self.keep = {}              # maybe another character: start again from what is there
+            return
+        keep = {}
+        for ident, at in self.held(self._person()).values():
+            left, wear = self.mem.words(at, 2)
+            if left > 9999:
+                continue                # not a durability
+            # what takes durability off in one go (acid) is put back too
+            keep[at, ident] = wanted = max(left, self.keep.get((at, ident), 0))
+            if left < wanted:
+                self.mem.poke(at, wanted)
+            if 0 < signed(wear):
+                self.mem.poke(at + 4, 0)
+        self.keep = keep
+
+    def full(self, ident):
+        """A weapon's full durability, from the game's own table (or from our list if it isn't found there)."""
+        try:
+            tables = self.mem.words(PARAM_ROOT, 1)[0]
+            table = self.mem.words(self.mem.words(tables + WEAPONS_AT, 1)[0] + 0x20, 1)[0]
+            rows = self.mem.words(table + 8, 1)[0] & 0xFFFF
+            index = table + ((self.mem.words(table - 0x10, 1)[0] + 15) & ~15)
+            entries = struct.unpack(">%dI" % (2 * rows), self.mem.read(index, 8 * rows))
+            row = table + self.mem.words(table + 0x34 + 12 * entries[entries[::2].index(ident) * 2 + 1], 1)[0]
+            value = int.from_bytes(self.mem.read(row + WEAPON_MAX_AT, 2), "big")
+            if 0 < value <= 9999:
+                return value
+            log("durability of %d: unexpected maximum %d" % (ident, value))
+        except (CheatError, OSError, ValueError, IndexError, struct.error) as e:
+            log("durability of %d: not found in the game's table (%s)" % (ident, e))
+        if ident not in WEAPON_DURABILITY:
+            raise CheatError("this weapon's full durability was not found")
+        return WEAPON_DURABILITY[ident]
+
+    def set(self, hand, repair):
+        """Repair or break what is in one hand."""
+        self.require_offline()
+        person = self._person()
+        use = self.mem.words(person + HAND_IN_USE[hand], 1)[0]
+        if use > 1:
+            raise CheatError("unexpected weapon slot (%d): nothing changed" % use)
+        held = self.held(person).get(2 * use + (hand == "right"))
+        if held is None:
+            raise CheatError("nothing in your %s hand" % hand)
+        ident, at = held
+        value = self.full(ident) if repair else 0
+        self.keep.pop((at, ident), None)        # else Infinite durability would put the old value back
+        self.mem.poke(at + 4, 0)
+        self.mem.poke(at, value)
+        return "%s hand: %s" % (hand.capitalize(), "repaired (%d)" % value if repair else "broken")
+
+
+# Your ailment meters: how much more you can take, then the same three when full. The ailment starts at 0, and the
+# game fills the meter up again at that moment. "type" is what an ailment's effect has in its row, at +4.
+AILMENTS = {"poison": (0, 2), "plague": (1, 5), "bleed": (2, 6)}        # (place among the three, type)
+AILMENTS_LEFT, AILMENTS_FULL = 0x3E8, 0x3F4
+
+
+class Immunity:
+    """Keeps your ailment meters full. A hit that takes a whole meter at once still starts the ailment, so one that is
+    on you is ended too, by the game itself (as for Body form)."""
+
+    def __init__(self, mem, require_offline):
+        self.mem, self.require_offline = mem, require_offline
+        self.want = {name: False for name in AILMENTS}
+        self.types = {}                 # effect id -> its type
+
+    def toggle(self, table, key, name):
+        table[key] = not table[key]
+        return "%s %s" % (name, "ON" if table[key] else "OFF")
+
+    def off(self):
+        for name in self.want:
+            self.want[name] = False
+
+    def update(self):
+        wanted = [AILMENTS[name] for name, on in self.want.items() if on]
+        if not wanted or not in_level(self.mem):
+            return
+        player = self.mem.words(self.mem.words(CHR_MAN, 1)[0] + PLAYER, 1)[0]
+        if not self.mem.words(player + HP, 1)[0]:
+            return
+        meters = self.mem.words(player + AILMENTS_LEFT, 6)
+        for place, _ in wanted:
+            left, full = signed(meters[place]), meters[place + 3]
+            if left < full <= 100000:
+                self.mem.poke(player + AILMENTS_LEFT + 4 * place, full)
+        types = {kind for _, kind in wanted}
+        for node, words in effects(self.mem, player):
+            ident, row = words[EFFECT_ID // 4], words[EFFECT_PARAM // 4]
+            if ident not in self.types and pointer_ok(row):
+                self.types[ident] = self.mem.read(row + 4, 1)[0]
+            ending = words[EFFECT_END // 4] >> 8 & 0xFF
+            if self.types.get(ident) in types and words[EFFECT_STATE // 4] in (2, 3) and not ending:
+                self.mem.poke_byte(node + EFFECT_END, 1)
+                log("immunity: ended effect %d" % ident)
 
 
 # ---------------------------------------------------------------- world tendency
@@ -4814,7 +5064,12 @@ def start_game(path, popen=subprocess.Popen, debug_menu=False):
 HITBOX_DLL = os.path.join(BUNDLE_DIR, "plugin", "hitboxes.dll")       # the one that comes with this version
 HITBOX_NATIVE = "plugins\\hitboxes\\hitboxes.dll"                     # where it goes in Soulbrandt's mods folder
 HITBOX_SHARED = "Local\\DemonsToolsClassicHitboxes"      # memory shared with the plugin (see plugin/hitboxes.c)
-HITBOX_FLAGS = {"hit_chars": 1, "hit_attacks": 2, "hit_filled": 4, "hit_through": 8}
+HITBOX_FLAGS = {"hit_chars": 1, "hit_attacks": 2, "hit_filled": 4,
+                "hit_through": 0x4008,      # through walls (8), but not through characters (0x4000)
+                "view_navmesh": 0x10, "view_paths": 0x20, "view_sight": 0x40, "view_sound": 0x80,
+                "hide_map": 0x100, "hide_objects": 0x200, "hide_chars": 0x400, "hide_effects": 0x800,
+                "view_areas": 0x1000,
+                "view_hurt": 0x2000, "view_3d": 0x8000, "view_solid": 0x10000}
 
 
 def soulbrandt_data_dir(game=None, env=os.environ):
@@ -4891,11 +5146,139 @@ class HitboxView:
         flags = self.flags() ^ HITBOX_FLAGS[action]
         struct.pack_into("<I", self.memory(), 0, flags)
         return "%s %s%s" % (label, "ON" if flags & HITBOX_FLAGS[action] else "OFF",
-                            "" if self.running() else " (once the plugin runs: see the Utility tab)")
+                            "" if self.running() else " (once the game mod runs: see the Settings tab)")
 
     def off(self):
         if self.flags():
             struct.pack_into("<I", self.memory(), 0, 0)
+
+
+ATTACKS_ASKED, ATTACKS_TOLD = 1024, 1088        # bytes, in the memory shared with the plugin (see plugin/attacks.h)
+ATTACKS_MOST = 16
+OWN_CHOICE = "Its own choice"
+HAND_ATTACKS = {0: "right hand", 1: "strong right hand", 2: "push", 3: "left hand", 6: "left hand magic",
+                21: "right hand magic"}         # enemies that fight like players; others have a number for each move
+
+
+def attack_name(numbers, flying=False, spell=-1):
+    """An attack as the list shows it: the game's own numbers, in order."""
+    parts = []
+    for n in numbers:
+        name = HAND_ATTACKS.get(n, str(n))
+        if parts and parts[-1][0] == name:
+            parts[-1][1] += 1
+        else:
+            parts.append([name, 1])
+    text = " + ".join(name if times == 1 else "%s x%d" % (name, times) for name, times in parts)
+    return text + (" (spell %d)" % (spell + 1) if spell >= 0 else "") + (" (in the air)" if flying else "")
+
+
+class EnemyAttacks:
+    """Makes the locked-on enemy repeat an attack. The plugin does it, and tells which attacks it has seen."""
+
+    OFF, LAST, CHOSEN, NEXT = 0, 1, 2, 3
+
+    def __init__(self, view):
+        self.view = view
+        self.mode, self.choice, self.target = self.OFF, 0, 0
+        self.told = None
+
+    def write(self):
+        memory = self.view.memory()
+        asked = struct.unpack_from("<I", memory, ATTACKS_ASKED + 12)[0]
+        struct.pack_into("<3I", memory, ATTACKS_ASKED, self.mode, self.target, self.choice)
+        struct.pack_into("<I", memory, ATTACKS_ASKED + 12, (asked + 1) & 0xFFFFFFFF)     # last: the plugin looks at it
+
+    def follow(self, character):
+        """Which enemy is locked on; without one, the plugin stays with the last."""
+        self.target = character or 0
+        try:
+            struct.pack_into("<I", self.view.memory(), ATTACKS_ASKED + 4, self.target)
+        except (OSError, TypeError):                # not on Windows
+            pass
+        self.told = self.read()
+
+    def read(self):
+        """What the plugin says, or None when it isn't running (or is an older one, without this)."""
+        if not self.view.running():
+            return None
+        for _ in range(5):
+            raw = bytes(self.view.memory()[ATTACKS_TOLD:ATTACKS_TOLD + 32 * (1 + ATTACKS_MOST)])
+            works, turn, kind, count, last, forced, state, repeats = struct.unpack_from("<8I", raw)
+            if not works:
+                return None
+            if turn % 2 or struct.unpack_from("<I", self.view.memory(), ATTACKS_TOLD + 4)[0] != turn:
+                continue                            # it was writing
+            attacks = {}
+            for i in range(min(count, ATTACKS_MOST)):
+                uid, about, *numbers = struct.unpack_from("<8I", raw, 32 * (i + 1))
+                attacks[uid] = attack_name(numbers[:about & 0xFF], bool(about >> 8 & 0xFF), (about >> 16) - 1)
+            return {"works": works, "kind": kind, "attacks": attacks, "last": last, "forced": forced, "state": state, "repeats": repeats}
+        return self.told
+
+    def on(self):
+        return self.mode != self.OFF
+
+    def ask(self, mode, choice=0):
+        self.mode, self.choice = mode, choice
+        self.write()
+
+    def later(self):
+        return "" if self.told else " (once the game mod runs: see the Settings tab)"
+
+    def toggle(self):
+        self.ask(self.OFF if self.on() else self.LAST)
+        return "Repeat last attack %s%s" % ("ON" if self.on() else "OFF", self.later())
+
+    def pick_next(self):
+        """It chooses again by itself, and the attack it does then is the one it repeats."""
+        if self.told and self.told["works"] < 2:
+            return "Pick next attack: restart the game first, for the new version of the game mod"
+        self.ask(self.NEXT)
+        return "The next attack will be repeated%s" % self.later()
+
+    def pick(self, uid):
+        """One of the attacks in the list, or 0: the enemy's own choice."""
+        self.ask(self.CHOSEN if uid else self.OFF, uid)
+        name = (self.told or {"attacks": {}})["attacks"].get(uid)
+        return "Enemy attack: %s%s" % (name or "its own choice", self.later())
+
+    def next(self):
+        """The hotkey: the attack after the one it repeats now, and after the last its own choice again."""
+        told = self.told
+        if not told:
+            return "Enemy attack: the game mod isn't running (see the Settings tab)"
+        if not told["attacks"]:
+            return "Enemy attack: none seen yet"
+        turn = [0] + list(told["attacks"])
+        return self.pick(turn[(turn.index(self.current()) + 1) % len(turn)])
+
+    def current(self):
+        """The attack it was told to do, 0 when none."""
+        told = self.told
+        if self.mode == self.OFF or not told:
+            return 0
+        uid = self.choice if self.mode == self.CHOSEN else told["forced"]
+        return uid if uid in told["attacks"] else 0
+
+    def text(self):
+        """One line for the window."""
+        told = self.told
+        if told is None:
+            return "Needs the game mod from the Settings tab, running in the game."
+        attacks = told["attacks"]
+        if not attacks:
+            return "Lock on to an enemy and let it attack: its attacks are listed here."
+        now = self.current()
+        if self.mode != self.OFF and not now:
+            return "This enemy doesn't have the chosen attack." if self.mode == self.CHOSEN else "Waiting for its next attack."
+        if now and told["state"] == 3:
+            return "It can't do this attack right now. It tries again after another one."
+        return "Last attack: %s" % attacks.get(told["last"], "none yet")
+
+    def off(self):
+        if self.mode != self.OFF:
+            self.ask(self.OFF)
 
 
 class HitboxPlugin:
@@ -5077,49 +5460,92 @@ def name_layout_keys(char_of):
 
 # (action, label, group, default hotkey or "")
 ACTIONS = (
-    ("no_damage", "No damage", "Player", ""),
-    ("no_death", "No death", "Player", ""),
-    ("stamina", "Infinite stamina", "Player", ""),
-    ("mp", "Infinite MP", "Player", ""),
-    ("inf_items", "Infinite consumables and arrows", "Player", ""),
-    ("noclip", "No clip", "Utility", ""),
-    ("hit_chars", "Hitboxes: characters", "Utility", ""),
-    ("hit_attacks", "Hitboxes: attacks", "Utility", ""),
-    ("hit_filled", "Hitboxes: filled shapes", "Utility", ""),
-    ("hit_through", "Hitboxes: seen through walls", "Utility", ""),
-    ("all_damage", "No damage (everyone)", "Enemies", ""),
-    ("all_death", "No death (everyone)", "Enemies", ""),
-    ("ai_off", "AI off", "Enemies", ""),
-    ("one_hit", "One hit kills", "Player", ""),
-    ("tgt_kill", "Kill locked-on enemy", "Enemies", ""),
-    ("tgt_freeze", "Freeze locked-on enemy", "Enemies", ""),
-    ("no_roll", "No roll or backstep", "Player", ""),
+    ("no_death", "No death", "Cheats", ""),
+    ("no_damage", "No damage", "Cheats", ""),
+    ("no_roll", "No roll or backstep", "Cheats", ""),
+    ("stamina", "Infinite stamina", "Cheats", ""),
+    ("mp", "Infinite MP", "Cheats", ""),
+    ("inf_items", "Infinite items and arrows", "Cheats", ""),
+    ("no_wear", "Infinite durability", "Cheats", ""),
+    ("poise", "Infinite poise", "Cheats", ""),
+    ("no_poison", "Immune to poison", "Cheats", ""),
+    ("no_plague", "Immune to plague", "Cheats", ""),
+    ("no_bleed", "Immune to bleed", "Cheats", ""),
+    ("all_death", "All: no death", "Cheats", ""),
+    ("all_damage", "All: no damage", "Cheats", ""),
+    ("ai_off", "AI off", "Cheats", ""),
+    ("one_hit", "One hit kills", "Cheats", ""),
+    ("noclip", "No clip", "Movement", ""),
+    ("freeze", "Freeze game", "Movement", ""),
+    ("speed", "Game speed", "Movement", ""),
+    ("speed_up", "Faster", "Movement", ""),
+    ("speed_down", "Slower", "Movement", ""),
+    ("my_speed", "Player speed", "Movement", ""),
+    ("my_speed_up", "Player faster", "Movement", ""),
+    ("my_speed_down", "Player slower", "Movement", ""),
+    ("enemy_speed", "Enemy speed", "Movement", ""),
+    ("enemy_speed_up", "Enemies faster", "Movement", ""),
+    ("enemy_speed_down", "Enemies slower", "Movement", ""),
     ("hp_low", "CRR", "Player", ""),
     ("hp_full", "Full HP", "Player", ""),
+    ("body_form", "Body form", "Player", ""),
+    ("repair_right", "Repair right hand", "Player", ""),
+    ("break_right", "Break right hand", "Player", ""),
+    ("repair_left", "Repair left hand", "Player", ""),
+    ("break_left", "Break left hand", "Player", ""),
     ("save_pos", "Save position", "Player", ""),
     ("load_pos", "Load position", "Player", ""),
-    ("warp", "Warp", "Travel", ""),
-    ("speed", "Game speed", "Game", ""),
-    ("speed_up", "Faster", "Game", ""),
-    ("speed_down", "Slower", "Game", ""),
-    ("new_ng", "NG+5 on new game", "Game", ""),
+    ("tgt_kill", "Kill locked-on enemy", "Enemies", ""),
+    ("tgt_freeze", "Freeze locked-on enemy", "Enemies", ""),
+    ("atk_repeat", "Repeat last attack", "Enemies", ""),
+    ("atk_pick", "Pick next attack", "Enemies", ""),
+    ("atk_next", "Attack list: next one", "Enemies", ""),
+    ("all_pbwt", "All Pure Black", "World", ""),
+    ("all_pwwt", "All Pure White", "World", ""),
+    ("new_items", "Spawn weapon at start", "World", ""),
+    ("new_ng", "NG+5 on new game", "World", ""),
+    ("start_pbwt", "All Pure Black at start", "World", ""),
+    ("start_pwwt", "All Pure White at start", "World", ""),
+    ("phalanx_door", "Open Phalanx door", "World", ""),
+    ("idol_priest", "Kill Fool's Idol dregling", "World", ""),
+    ("skip_tutorial", "Skip tutorial", "World", ""),
+    ("warp", "Warp", "Warps", ""),
+    ("open_shop", "Open the chosen shop", "Menus", ""),
+    ("take_items", "Take items out", "Menus", ""),
+    ("store_items", "Put items in", "Menus", ""),
+    ("repair_menu", "Repair", "Menus", ""),
+    ("upgrade_boldwin", "Upgrade: Boldwin", "Menus", ""),
+    ("upgrade_ed", "Upgrade: Ed", "Menus", ""),
+    ("level_up", "Level up", "Menus", ""),
+    ("memorize_spells", "Memorize spells", "Menus", ""),
+    ("memorize_miracles", "Memorize miracles", "Menus", ""),
+    ("hit_chars", "Hitboxes: characters", "Debug", ""),
+    ("hit_attacks", "Hitboxes: attacks", "Debug", ""),
+    ("view_hurt", "Hurtboxes", "Debug", ""),
+    ("view_solid", "Map collision near you", "Debug", ""),
+    ("view_navmesh", "Navmesh near you", "Debug", ""),
+    ("view_areas", "Event triggers near you", "Debug", ""),
+    ("view_paths", "Enemy paths", "Debug", ""),
+    ("view_sight", "Enemy sight", "Debug", ""),
+    ("view_sound", "Sound range", "Debug", ""),
+    ("hide_map", "Hide the map", "Debug", ""),
+    ("hide_objects", "Hide objects", "Debug", ""),
+    ("hide_chars", "Hide characters", "Debug", ""),
+    ("hide_effects", "Hide effects", "Debug", ""),
+    ("hit_through", "Show through walls", "Debug", ""),
+    ("hit_filled", "Filled shapes", "Debug", ""),
+    ("view_3d", "3D sight and sound", "Debug", ""),
     ("to_title", "Quitout", "Game", ""),
-    ("body_form", "Body form", "Player", ""),
-    ("phalanx_door", "Open Phalanx door", "Utility", ""),
-    ("idol_priest", "Kill Fool's Idol dregling", "Utility", ""),
-    ("all_pbwt", "All Pure Black", "Utility", ""),
-    ("start_pbwt", "All Pure Black at start", "Game", ""),
-    ("all_pwwt", "All Pure White", "Utility", ""),
-    ("start_pwwt", "All Pure White at start", "Game", ""),
-    ("skip_tutorial", "Skip tutorial", "Game", ""),
-    ("new_items", "Spawn weapon at start", "Game", ""),
 )
-TABS = ("Player", "Enemies", "Travel", "Items", "Utility", "Game", "Hotkeys")
-IN_LEVEL_ONLY = ("hp_low", "hp_full", "save_pos", "load_pos", "to_title",
+# The tabs are named and ordered like those of Hunter's Practice Tool and Tools of P.
+TABS = ("Cheats", "Player", "Enemies", "World", "Warps", "Items", "Menus", "Debug", "Hotkeys", "Settings")
+KEY_PAGES = TABS[:1] + ("Movement",) + TABS[1:] + ("Game",)    # Movement: the rest of Cheats, so that no page is too long
+IN_LEVEL_ONLY = ("repair_right", "break_right", "repair_left", "break_left", "hp_low", "hp_full", "save_pos", "load_pos", "to_title",
                   "body_form", "skip_tutorial",
-                  "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill")   # else: nothing happens
-CHECKS = ("speed", "no_damage", "no_death", "stamina", "mp", "no_roll",
-          "all_damage", "all_death", "ai_off", "one_hit", "new_ng", "new_items", "inf_items", "noclip", "start_pbwt", "start_pwwt", "tgt_freeze") + tuple(HITBOX_FLAGS)
+                  "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill",
+                  "open_shop") + tuple(SERVICES)   # else: nothing happens
+CHECKS = ("speed", "freeze", "my_speed", "enemy_speed", "no_damage", "no_death", "poise", "stamina", "mp", "no_roll", "no_wear", "no_poison", "no_plague", "no_bleed",
+          "all_damage", "all_death", "ai_off", "one_hit", "new_ng", "new_items", "inf_items", "noclip", "start_pbwt", "start_pwwt", "tgt_freeze", "atk_repeat") + tuple(HITBOX_FLAGS)
 
 
 def combo_name(mods, vk):
@@ -5179,8 +5605,10 @@ class Engine:
         self.tendency, self.tendency_done = None, 0
         self.spots, self.spots_changed = load_spots(), 0
         self.destination = saved_destination(self.spots)
+        self.shop = saved_shop()
         self.pending = None      # a warp to a spot still under way
         self.hitboxes = HitboxView()
+        self.attacks = EnemyAttacks(self.hitboxes)
         self.reset()
         self.link, self.console_error, self.console_ok = "closed", None, False
         self.next_link = self.next_console = 0.0
@@ -5192,7 +5620,7 @@ class Engine:
         self.messages = queue.Queue()  # to the window
         self.info = "Looking for the game"
         self.running = True
-        self.next_cheats = self.next_others = self.next_check = self.next_items = 0.0
+        self.next_cheats = self.next_others = self.next_check = self.next_items = self.next_speeds = 0.0
 
     def reset(self):
         """Everything off, without touching the game (used when it has been closed)."""
@@ -5202,12 +5630,18 @@ class Engine:
         watching = getattr(self, "target_watch", False)      # the target window stays open
         self.target_info, self.target_watch, self.next_target, self.next_look = None, watching, 0.0, 0.0
         self.hp_now, self.next_hp = None, 0.0
-        self.magic_info, self.magic_done = None, 0
         self.seen_effects = set()
         chosen = self.speed.chosen if hasattr(self, "speed") else saved_speed()
         self.speed = Speed(self.mem, chosen)
+        before = getattr(self, "speeds", {})
+        self.speeds = {"speed": self.speed}         # each has its tick and its number
+        for action, name, yours in (("my_speed", "Player speed", True), ("enemy_speed", "Enemy speed", False)):
+            chosen = before[action].chosen if action in before else saved_speed(action)
+            self.speeds[action] = CharacterSpeed(self.mem, name, yours, chosen)
         self.no_roll = NoRoll(self.mem)
         self.infinite = InfiniteItems(self.mem, self.require_offline)
+        self.durability = Durability(self.mem, self.require_offline)
+        self.immunity = Immunity(self.mem, self.require_offline)
         self.noclip = NoClip(self.mem, self.require_offline,
                              speed=self.noclip.speed if hasattr(self, "noclip") else saved_noclip_speed())
         old_items, old_level = getattr(self, "new_items", None), getattr(self, "start_tendency", None)
@@ -5234,6 +5668,7 @@ class Engine:
             if before == "attached":
                 self.reset()
                 self.hitboxes.off()
+                self.attacks.off()
                 self.say("The game was closed: everything is switched off")
             self.console_ok, self.console_error, self.next_console = False, None, 0.0
             self.info = ("The window will attach once the game has loaded" if self.link == "starting"
@@ -5262,9 +5697,12 @@ class Engine:
             except (CheatError, OSError):
                 self.info = "In game"
 
+    def character_speeds(self):
+        return [self.speeds["my_speed"], self.speeds["enemy_speed"]]
+
     def undo_leftover(self):
-        """Speed or no roll left in the game by an earlier run of this window: back to normal."""
-        parts = ([self.speed] if self.speed.wanted == 1 else []) + (
+        """Speeds or no roll left in the game by an earlier run of this window: back to normal."""
+        parts = ([self.speed] if self.speed.wanted == 1 else []) + [s for s in self.character_speeds() if not s.on] + (
             [] if self.no_roll.want["roll"] else [self.no_roll])
         for part in parts:
             try:
@@ -5277,24 +5715,28 @@ class Engine:
 
     def state(self):
         c, e = self.cheats, self.extras
-        return {"no_damage": c.you[NO_DAMAGE], "no_death": c.you[NO_DEAD],
+        return {"no_damage": c.you[NO_DAMAGE], "no_death": c.you[NO_DEAD], "poise": c.you[NO_STAGGER],
                 "stamina": e.refill[STAMINA], "mp": e.refill[MP], "inf_items": self.infinite.want, "noclip": self.noclip.want,
+                "no_wear": self.durability.want, **{"no_" + name: on for name, on in self.immunity.want.items()},
                 "all_damage": c.all[NO_DAMAGE], "all_death": c.all[NO_DEAD],
                 "ai_off": e.others["ai"], "one_hit": e.others["kill"], "tgt_freeze": self.target.want["freeze"],
                 "no_roll": self.no_roll.want["roll"], "new_ng": self.new_game.armed, "new_items": self.new_items.armed,
                 "start_pbwt": self.start_tendency.level == "Pure Black",
                 "start_pwwt": self.start_tendency.level == "Pure White",
-                "speed": self.speed.on, **{a: self.hitboxes.on(a) for a in HITBOX_FLAGS}}
+                "speed": self.speed.on, "freeze": self.speed.frozen, "my_speed": self.speeds["my_speed"].on, "enemy_speed": self.speeds["enemy_speed"].on, "atk_repeat": self.attacks.on(),
+                **{a: self.hitboxes.on(a) for a in HITBOX_FLAGS}}
 
     def _action(self, name):
         c, e = self.cheats, self.extras
         label = next(l for a, l, _, _ in ACTIONS if a == name)
         flags = {"no_damage": (c, c.you, NO_DAMAGE), "no_death": (c, c.you, NO_DEAD),
+                 "poise": (c, c.you, NO_STAGGER),
                  "all_damage": (c, c.all, NO_DAMAGE), "all_death": (c, c.all, NO_DEAD),
                  "stamina": (e, e.refill, STAMINA), "mp": (e, e.refill, MP),
                  "ai_off": (e, e.others, "ai"), "one_hit": (e, e.others, "kill"),
                  "no_roll": (self.no_roll, self.no_roll.want, "roll"),
-                 "tgt_freeze": (self.target, self.target.want, "freeze")}
+                 "tgt_freeze": (self.target, self.target.want, "freeze"),
+                 **{"no_" + name: (self.immunity, self.immunity.want, name) for name in AILMENTS}}
         if name in flags:
             owner, table, key = flags[name]
             if not table[key] and self.console_error and "ONLINE" in self.console_error:
@@ -5316,7 +5758,16 @@ class Engine:
                 "hp_full": lambda: set_hp(self.mem, self.require_offline, 100),
                 "save_pos": self.position.save, "load_pos": self.position.load,
                 "speed": self.speed.toggle, "speed_up": self.speed.faster,
-                "speed_down": self.speed.slower, "new_ng": self.new_game.toggle, "inf_items": self.infinite.toggle, "noclip": self.noclip.toggle, "new_items": self.new_items.toggle,
+                "speed_down": self.speed.slower, "freeze": self.speed.freeze,
+                **{a: self.speeds[a].toggle for a in ("my_speed", "enemy_speed")},
+                **{a + end: lambda a=a, by=by: self.speeds[a].step(by) for a in ("my_speed", "enemy_speed")
+                   for end, by in (("_up", 1), ("_down", -1))},
+                "new_ng": self.new_game.toggle, "inf_items": self.infinite.toggle, "no_wear": self.durability.toggle,
+                "repair_right": lambda: self.durability.set("right", True),
+                "break_right": lambda: self.durability.set("right", False),
+                "repair_left": lambda: self.durability.set("left", True),
+                "break_left": lambda: self.durability.set("left", False),
+                "noclip": self.noclip.toggle, "new_items": self.new_items.toggle,
                 "start_pbwt": lambda: self.start_tendency.toggle("Pure Black"),
                 "start_pwwt": lambda: self.start_tendency.toggle("Pure White"),
                 "to_title": lambda: return_to_title(self.mem, self.require_offline),
@@ -5324,10 +5775,15 @@ class Engine:
                 "skip_tutorial": lambda: skip_tutorial(self.mem, self.require_offline),
                 "all_pbwt": lambda: self.set_all("Pure Black"),
                 "all_pwwt": lambda: self.set_all("Pure White"),
-                "warp": self.go,
-                "tgt_kill": self.target.kill,
+                "warp": self.go, "open_shop": self.open_shop,
+                **{a: lambda s=s: open_page(self.mem, self.require_offline, *s) for a, s in SERVICES.items()},
+                "tgt_kill": self.target.kill, "atk_repeat": self.attacks.toggle, "atk_next": self.attacks.next,
+                "atk_pick": self.attacks.pick_next,
                 "phalanx_door": lambda: self.level_event("phalanx_door"),
                 "idol_priest": lambda: self.level_event("idol_priest")}[name]()
+
+    def open_shop(self):
+        return open_page(self.mem, self.require_offline, *next(s for s in SHOPS if s[0] == self.shop))
 
     def go(self):
         """The Warp button: to a place in the list, or to one of your spots."""
@@ -5411,7 +5867,7 @@ class Engine:
 
     def apply_now(self):
         for job in (self.cheats.update, self.extras.update_refill, self.extras.update_others,
-                    self.extras.update_kill, self.target.update, self.no_roll.update):
+                    self.extras.update_kill, self.target.update, self.no_roll.update, self.immunity.update):
             try:
                 job()
             except Refused as e:
@@ -5421,7 +5877,7 @@ class Engine:
 
     def run_action(self, name, value=None):
         try:
-            message = self.speed.set(value) if name == "speed" and value else self._action(name)
+            message = self.speeds[name].set(value) if name in self.speeds and value else self._action(name)
             if message is None:
                 return                  # makes no sense right now: nothing happens
             self.say(message)
@@ -5432,8 +5888,9 @@ class Engine:
     def all_off(self):
         if self.pending:
             self.place_off()
-        for part in (self.extras, self.cheats, self.target, self.speed, self.no_roll, self.infinite, self.noclip,
-                     self.hitboxes):
+        for part in (self.extras, self.cheats, self.target, self.speed, *self.character_speeds(), self.no_roll, self.infinite, self.noclip,
+                     self.durability, self.immunity,
+                     self.hitboxes, self.attacks):
             try:
                 part.off()
             except (CheatError, OSError) as e:
@@ -5457,14 +5914,12 @@ class Engine:
                 self.my_hp(argument)
             elif command == "noclip_speed":
                 self.say(self.noclip.set_speed(argument))
-            elif command == "magic_read":
-                self.read_magic()
-            elif command == "memorize":
-                self.memorize(*argument)
             elif command == "target_hp":
                 self.target_hp(argument)
             elif command == "target_hp_pct":
                 self.target_hp_pct(argument)
+            elif command == "attack":
+                self.say(self.attacks.pick(argument))
             elif command == "target_watch":
                 self.target_watch = bool(argument)
                 self.target_info = None
@@ -5473,6 +5928,8 @@ class Engine:
             elif command == "destination":
                 if argument in WARP or argument[len(SPOT):] in self.spots:
                     self.destination = argument
+            elif command == "shop":
+                self.shop = argument
             elif command in ("save_spot", "delete_spot"):
                 self.edit_spot(command, argument)
             elif command == "capture":
@@ -5540,6 +5997,7 @@ class Engine:
                     log("target effect %d (state %d) is not named yet" % (effect[0], effect[1]))
         except (CheatError, OSError):
             self.target_info = None
+        self.attacks.follow((self.target_info or {}).get("character"))
 
     def target_hp_pct(self, percent):
         try:
@@ -5569,12 +6027,13 @@ class Engine:
     def wanted(self):
         """Is there anything to keep applied (or still to undo)?"""
         e = self.extras
-        return bool(self.speed.wanted != 1 or self.speed.applied or self.new_game.armed or self.new_items.armed or self.start_tendency.level
+        return bool(self.speed.wanted != 1 or self.speed.applied or any(s.active() for s in self.character_speeds()) or self.new_game.armed or self.new_items.armed or self.start_tendency.level
                     or any(e.refill.values()) or any(e.others.values()) or e.changed
                     or self.target.want["freeze"] or self.target.frozen
                     or self.cheats.active() or self.cheats.mine
                     or self.no_roll.want["roll"] or self.no_roll.applied
-                    or self.infinite.want or self.noclip.active)
+                    or self.infinite.want or self.noclip.active
+                    or self.durability.want or any(self.immunity.want.values()))
 
     def read_stats(self):
         try:
@@ -5620,23 +6079,6 @@ class Engine:
             self.say(set_hp_value(self.mem, self.require_offline, value))
         except (CheatError, OSError, ValueError) as e:
             self.say("Error: %s" % e)
-
-    def read_magic(self):
-        try:
-            info = magic_state(self.mem)
-        except (CheatError, OSError) as e:
-            info = {"error": str(e)}
-        if info != self.magic_info:             # the window only redraws when something changed
-            self.magic_info = info
-            self.magic_done += 1
-
-    def memorize(self, spell_id, on):
-        try:
-            self.say(set_memorized(self.mem, self.require_offline, spell_id, on))
-        except (CheatError, OSError) as e:
-            log("memorize %s: %s" % (spell_id, e))
-            self.say("Error: %s" % e)
-        self.read_magic()
 
     def learn_spell(self, spell_id):
         try:
@@ -5685,12 +6127,19 @@ class Engine:
             jobs.append(extras.update_others)
         if self.noclip.active:
             jobs.append(self.noclip.update)
+        if self.durability.want:
+            jobs.append(self.durability.update)
+        if any(self.immunity.want.values()):
+            jobs.append(self.immunity.update)
         if self.infinite.want and now >= self.next_items:
             self.next_items = now + InfiniteItems.EVERY
             jobs.append(self.infinite.update)
         if (self.target.want["freeze"] or self.target.frozen) and now >= self.next_target:
             self.next_target = now + 0.2
             jobs.append(self.target.update)
+        if now >= self.next_speeds:
+            self.next_speeds = now + CharacterSpeed.EVERY
+            jobs += [s.update for s in self.character_speeds() if s.active()]
         if (self.cheats.active() or self.cheats.mine) and now >= self.next_cheats:
             self.next_cheats = now + 0.1   # loading screens clear the flags
             jobs.append(self.cheats.update)
@@ -5898,10 +6347,18 @@ def install_update(release):
 
 # ---------------------------------------------------------------- window
 
-BANNER_RED = "#6e1c1c"                    # the top band of the window
+BANNER_RED = "#6e1c1c"                    # the window's own title bar (Windows 11)
 # the window around the tabs is darker than the tabs' contents, so the boxes stand out from the bottom row
 COLOURS = {"bg": "#0f0f0f", "card": "#1d1d1b", "panel": "#2e2e2b", "hi": "#44443f", "text": "#f0e5d1",
-           "muted": "#8f8878", "red": "#9a2b2b", "gold": "#d9b26a", "field": "#0c0c0c", "line": "#5b574d"}
+           "muted": "#8f8878", "red": "#9a2b2b", "underline": "#d03a3a", "gold": "#d9b26a", "field": "#0c0c0c", "line": "#5b574d"}
+
+
+# the box above the game mod's Install button
+MOD_INFO = (("What it is", "A small optional add-on that runs inside the game, through Soulbrandt's own Mods window."),
+            ("Debug tab", "Shows hitboxes, hurtboxes, map collision, navmesh, event triggers, enemy paths, sight and sounds, "
+                          "and hides the map, objects, characters or effects."),
+            ("Enemies tab", "Makes the locked-on enemy repeat an attack, or do the one you pick."),
+            ("Good to know", "Everything else works without it. Soulbrandt keeps the game offline while it is on."))
 
 
 class PickList:
@@ -5951,7 +6408,9 @@ class Window:
         self.choose_file, self.launch = choose_file, launch
         self.settings = load_settings()
         self.started = False
-        self.checks, self.key_labels, self.closing = {}, {}, False
+        self.checks, self.closing = {}, False
+        self.labels = {a: l for a, l, _, _ in ACTIONS}
+        self.key_labels = {a: tk.StringVar() for a in self.labels}
         for old in ("start_ng_on", "start_weapon_on", "start_tendency"):       # the start switches begin off at every launch
             self.settings.pop(old, None)
         root.title("Demon's Tools Classic")
@@ -5960,19 +6419,27 @@ class Window:
         outer = ttk.Frame(root, padding=10, style="Outer.TFrame")
         outer.grid()
 
+        # the top: connection, version and updates, then the buttons for the game as a whole
         head = ttk.Frame(outer, style="Outer.TFrame")
         head.grid(row=0, column=0, sticky="ew")
         self.link = tk.StringVar(value=LINKS[engine.link][0])
         self.link_label = ttk.Label(head, textvariable=self.link, foreground=LINKS[engine.link][1], style="Outer.TLabel")
         self.link_label.pack(side="left")
-        ttk.Button(head, text="Find game", command=lambda: self.send("find", None)).pack(side="right")
-        ttk.Button(head, text="Start game", command=self.start).pack(side="right", padx=6)
+        self.build_updater(head)
         self.info = tk.StringVar(value=engine.info)
-        ttk.Label(outer, textvariable=self.info, width=62, wraplength=420, style="Outer.TLabel").grid(row=1, column=0, sticky="w",
-                                                                             pady=(2, 6))
+        ttk.Label(outer, textvariable=self.info, wraplength=600, foreground=COLOURS["muted"], style="Outer.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(2, 0))
+        bar = ttk.Frame(outer, style="Outer.TFrame")
+        bar.grid(row=2, column=0, sticky="ew", pady=(8, 10))
+        ttk.Button(bar, text="Start game", command=self.start).pack(side="left", padx=(0, 6))
+        self.action_button(bar, "to_title", width=None).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="Disable all", command=lambda: self.send("all_off", None)).pack(side="left", padx=(0, 12))
+        self.on_top = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar, text="Always on top", variable=self.on_top, style="Outer.TCheckbutton",
+                        command=lambda: root.attributes("-topmost", self.on_top.get())).pack(side="left")
 
         holder = ttk.Frame(outer, style="Outer.TFrame")
-        holder.grid(row=2, column=0, sticky="ew")
+        holder.grid(row=3, column=0, sticky="ew")
         holder.columnconfigure(0, weight=1)
         tab_bar = ttk.Frame(holder, style="Outer.TFrame")
         tab_bar.grid(row=0, column=0, sticky="w")
@@ -5985,55 +6452,35 @@ class Window:
         self.tabs = {}
         for name in TABS:
             frame = ttk.Frame(book, padding=8)
-            frame.columnconfigure(0, minsize=240)
-            frame.columnconfigure(1, minsize=90)
-            frame.columnconfigure(2, weight=1)               # the boxes fill the tab's width
+            frame.columnconfigure(0, weight=1)               # the boxes fill the tab's width
             book.add(frame, text=name)
             self.tabs[name] = frame
-        self.labels = {a: l for a, l, _, _ in ACTIONS}
-        for action in self.labels:
-            self.key_labels[action] = tk.StringVar()
         self.catalogs = item_catalogs()
         self.owner = dict((name, group) for group, names in self.catalogs.items() for name in names)
         self.base_ids = dict(self.catalogs["Weapon"], **self.catalogs["Arrow / Bolt"])
+        self.speed_boxes, self.shown_speeds = {}, {}            # by action: the number typed, the one shown
+        self.build_cheats(self.tabs["Cheats"])
         self.build_player(self.tabs["Player"])
         self.build_enemies(self.tabs["Enemies"])
-        self.build_travel(self.tabs["Travel"])
+        self.build_world(self.tabs["World"])
+        self.build_warps(self.tabs["Warps"])
         self.build_items(self.tabs["Items"])
-        self.build_utility(self.tabs["Utility"])
-        self.build_game(self.tabs["Game"])
+        self.build_menus(self.tabs["Menus"])
+        self.build_debug(self.tabs["Debug"])
         self.build_hotkeys(self.tabs["Hotkeys"])
+        self.build_settings(self.tabs["Settings"])
+        self.show_hitboxes()
         self.tab_buttons = {}
         for index, name in enumerate(TABS):
-            label = tk.Label(tab_bar, text=name, padx=14, pady=5, cursor="hand2", highlightthickness=1,
-                             highlightbackground="#5b574d", font=self.tab_font)
-            label.pack(side="left", padx=(0 if index == 0 else 3, 0))
-            label.bind("<Button-1>", lambda e, i=index: book.select(i))
-            label.bind("<Enter>", lambda e, n=name: self.paint_tabs(book, hover=n))
-            label.bind("<Leave>", lambda e: self.paint_tabs(book))
-            self.tab_buttons[name] = label
+            self.tab_buttons[name] = self.tab_button(
+                tab_bar, name, lambda i=index: book.select(i), lambda hover=None: self.paint_tabs(book, hover), COLOURS["bg"], 11, 5)
         book.bind("<<NotebookTabChanged>>", lambda e: self.paint_tabs(book))
         self.paint_tabs(book)
 
-        bottom = ttk.Frame(outer, style="Outer.TFrame")
-        bottom.grid(row=3, column=0, sticky="ew", pady=(6, 0))
-        self.hotkeys = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bottom, text="Hotkeys on", variable=self.hotkeys, style="Outer.TCheckbutton",
-                        command=lambda: self.send("hotkeys", self.hotkeys.get())).pack(side="left")
-        self.on_top = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bottom, text="Keep on top", variable=self.on_top, style="Outer.TCheckbutton",
-                        command=lambda: root.attributes("-topmost", self.on_top.get())).pack(side="left", padx=10)
-        self.test_builds = tk.BooleanVar(value=bool(self.settings.get("test_builds")))
-        self.test_check = ttk.Checkbutton(bottom, text="Get test builds", variable=self.test_builds,
-                                          style="Outer.TCheckbutton", command=self.test_builds_picked)
-        self.test_check.pack(side="left")
-        ttk.Button(bottom, text="Switch everything off",
-                   command=lambda: self.send("all_off", None)).pack(side="right")
-        self.message = tk.StringVar(value="")
-        ttk.Label(outer, textvariable=self.message, wraplength=420, justify="left",
+        self.message = tk.StringVar(value="")                # the bottom: what just happened
+        ttk.Label(outer, textvariable=self.message, wraplength=600, justify="left",
                   foreground="#8a8a8a", style="Outer.TLabel").grid(
-            row=4, column=0, sticky="w", pady=(6, 0))
-        self.build_updater(outer, 5)
+            row=4, column=0, sticky="w", pady=(8, 0))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.pos_seen = {}
         self.place_window(root, "main_position")
@@ -6050,19 +6497,20 @@ class Window:
         Hotkeys are set on the Hotkeys tab."""
         tk, ttk = self.tk, self.ttk
         label = self.labels[action]
-        if action in ("speed", "noclip"):
+        if action in self.engine.speeds or action == "noclip":
             box = ttk.Frame(parent)
             box.grid(row=row, column=0, columnspan=3, sticky="w", pady=pady)
             self.checks[action] = tk.BooleanVar(value=False)
             ttk.Checkbutton(box, text=label, variable=self.checks[action],
                             command=lambda a=action: self.send("action", (a,))).pack(side="left")
-            if action == "speed":
-                self.speed, self.shown_speed = tk.StringVar(value="%.2f" % self.engine.speed.chosen), None
-                spin = ttk.Spinbox(box, textvariable=self.speed, width=6, justify="center",
-                                   values=["%.2f" % v for v in SPEED_CHOICES], command=self.speed_picked)
+            if action != "noclip":
+                self.speed_boxes[action] = tk.StringVar(value="%.2f" % self.engine.speeds[action].chosen)
+                picked = lambda event=None, a=action: self.speed_picked(a)
+                spin = ttk.Spinbox(box, textvariable=self.speed_boxes[action], width=6, justify="center",
+                                   values=["%.2f" % v for v in SPEED_CHOICES], command=picked)
                 spin.pack(side="left", padx=6)
-                spin.bind("<Return>", self.speed_picked)
-                spin.bind("<FocusOut>", self.speed_picked)
+                spin.bind("<Return>", picked)
+                spin.bind("<FocusOut>", picked)
             else:
                 self.noclip_speed, self.shown_noclip = tk.StringVar(value="%g" % self.engine.noclip.speed), None
                 spin = ttk.Spinbox(box, textvariable=self.noclip_speed, width=4, justify="center",
@@ -6081,21 +6529,51 @@ class Window:
             ttk.Button(parent, text=label, width=28, command=lambda a=action: self.send("action", (a,))).grid(
                 row=row, column=0, columnspan=3, sticky="w", pady=pady)
 
-    def action_button(self, parent, action, width=8):
-        text = {"tgt_kill": "Kill"}.get(action, self.labels[action])
+    def box(self, parent, title, top=10):
+        """A framed group with a heading, as wide as its column, below what is already there."""
+        box = self.ttk.LabelFrame(parent, text=title, padding=6)
+        box.pack(fill="x", pady=(top if parent.pack_slaves() else 0, 0))
+        return box
+
+    def two_columns(self, frame):
+        """Two equal columns side by side."""
+        columns = []
+        for place in (0, 1):
+            frame.columnconfigure(place, weight=1, uniform="half")
+            columns.append(self.ttk.Frame(frame))
+            columns[-1].grid(row=0, column=place, sticky="new", padx=(10 * place, 0))
+        return columns
+
+    def ticks(self, parent, actions, columns=1, texts={}):
+        """Tick boxes, filled row by row."""
+        for index, action in enumerate(actions):
+            self.checks[action] = self.tk.BooleanVar(value=False)
+            self.ttk.Checkbutton(parent, text=texts.get(action, self.labels[action]), variable=self.checks[action],
+                                 command=lambda a=action: self.send("action", (a,))).grid(
+                row=index // columns, column=index % columns, sticky="w", padx=(0, 12))
+
+    def note(self, parent, text, wrap=600):
+        return self.ttk.Label(parent, text=text, foreground="#8a8a8a", wraplength=wrap, justify="left")
+
+    def action_button(self, parent, action, width=8, text=None):
+        text = text or {"tgt_kill": "Kill"}.get(action, self.labels[action])
         return self.ttk.Button(parent, text=text, width=width, command=lambda: self.send("action", (action,)))
 
     def build_hotkeys(self, frame):
         """Every action with its hotkey and a 'Set key' button: the one place where keys are chosen. One small tab
-        per tab of the app, drawn like the main tabs (red when chosen)."""
+        per page (KEY_PAGES), drawn like the main tabs."""
         tk, ttk = self.tk, self.ttk
-        ttk.Label(frame, text="Click Set key, then press the key. Esc cancels, Delete removes it.",
-                  foreground="#8a8a8a").grid(row=0, column=0, columnspan=3, sticky="w")
+        top = ttk.Frame(frame)
+        top.grid(row=0, column=0, sticky="w")
+        self.hotkeys = tk.BooleanVar(value=True)
+        ttk.Checkbutton(top, text="Hotkeys enabled", variable=self.hotkeys,
+                        command=lambda: self.send("hotkeys", self.hotkeys.get())).pack(side="left", padx=(0, 16))
+        self.note(top, "Click Set key, then press the key. Esc cancels, Delete removes it.").pack(side="left")
         bar = ttk.Frame(frame)
-        bar.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        bar.grid(row=1, column=0, sticky="w", pady=(8, 0))
         stack = ttk.Frame(frame, padding=(0, 8, 0, 0))
-        stack.grid(row=2, column=0, columnspan=3, sticky="nsew")
-        groups = [g for g in TABS if any(grp == g for _, _, grp, _ in ACTIONS)]
+        stack.grid(row=2, column=0, sticky="nsew")
+        groups = [g for g in KEY_PAGES if any(grp == g for _, _, grp, _ in ACTIONS)]
         self.key_pages, self.key_tab_buttons = {}, {}
         for group in groups:
             page = ttk.Frame(stack)
@@ -6106,14 +6584,9 @@ class Window:
                 ttk.Button(page, text="Set key", width=8,
                            command=lambda a=action: self.send("capture", a)).grid(row=line, column=2, pady=1)
             self.key_pages[group] = page
-        for index, group in enumerate(groups):
-            label = tk.Label(bar, text=group, padx=10, pady=3, cursor="hand2", highlightthickness=1,
-                             highlightbackground=COLOURS["line"], font=self.tab_font)
-            label.pack(side="left", padx=(0 if index == 0 else 3, 0))
-            label.bind("<Button-1>", lambda e, g=group: self.show_key_page(g))
-            label.bind("<Enter>", lambda e, g=group: self.paint_key_tabs(hover=g))
-            label.bind("<Leave>", lambda e: self.paint_key_tabs())
-            self.key_tab_buttons[group] = label
+        for group in groups:
+            self.key_tab_buttons[group] = self.tab_button(
+                bar, group, lambda g=group: self.show_key_page(g), self.paint_key_tabs, COLOURS["card"], 9, 3)
         self.show_key_page(groups[0] if groups else None)
 
     def show_key_page(self, group):
@@ -6127,127 +6600,224 @@ class Window:
         self.paint_key_tabs()
 
     def paint_key_tabs(self, hover=None):
-        for group, label in self.key_tab_buttons.items():
-            if group == self.key_page:
-                label.configure(bg=COLOURS["red"], fg="#ffffff")
-            elif group == hover:
-                label.configure(bg=COLOURS["panel"], fg=COLOURS["text"])
-            else:
-                label.configure(bg=COLOURS["card"], fg=COLOURS["muted"])
+        self.paint_tab_row(self.key_tab_buttons, self.key_page, hover)
+
+    def tab_button(self, parent, text, click, paint, back, padx, pady):
+        """One tab: its name and a line under it, drawn by paint_tab_row. Gives back both."""
+        tk = self.tk
+        tab = tk.Frame(parent, bg=back, cursor="hand2")
+        tab.pack(side="left")
+        label = tk.Label(tab, text=text, padx=padx, pady=pady, bg=back, font=self.tab_font)
+        label.pack()
+        line = tk.Frame(tab, height=3, bg=back)
+        line.pack(fill="x", padx=max(0, padx - 4))
+        for part in (tab, label, line):
+            part.bind("<Button-1>", lambda e: click())
+        tab.bind("<Enter>", lambda e: paint(hover=text))
+        tab.bind("<Leave>", lambda e: paint())
+        return label, line
+
+    def paint_tab_row(self, tabs, chosen, hover=None):
+        """The chosen tab is bright, with a red line under it; the one pointed at is bright; the others are dim."""
+        for name, (label, line) in tabs.items():
+            label.configure(fg="#ffffff" if name == chosen else COLOURS["text"] if name == hover else COLOURS["muted"])
+            line.configure(bg=COLOURS["underline"] if name == chosen else label.cget("bg"))
+
+    def build_cheats(self, frame):
+        """What you tick and leave on."""
+        left, right = self.two_columns(frame)
+        self.ticks(self.box(left, "You"), ("no_death", "no_damage", "no_roll", "stamina", "mp", "inf_items", "no_wear", "poise"))
+        self.ticks(self.box(left, "Everyone (you and enemies)"), ("all_death", "all_damage"))
+        self.ticks(self.box(left, "Enemies"), ("ai_off", "one_hit"))
+        box = self.box(right, "Movement and speed")
+        self.action_row(box, 0, "noclip")
+        self.note(box, "Fly with the left stick, up and down with the right one.", 280).grid(row=1, column=0, sticky="w", pady=(0, 6))
+        for line, action in enumerate(("speed", "my_speed", "enemy_speed", "freeze"), 2):
+            self.action_row(box, line, action, pady=1)
+        self.ticks(self.box(right, "Status immunity"), ["no_" + name for name in AILMENTS],
+                   texts={"no_" + name: name.capitalize() for name in AILMENTS})
 
     def build_player(self, frame):
         tk, ttk = self.tk, self.ttk
-        row = ttk.Frame(frame)
-        row.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
-        ttk.Label(row, text="HP").pack(side="left")
+        page = ttk.Frame(frame)
+        page.grid(row=0, column=0, sticky="ew")
+        box = self.box(page, "Status")
+        ttk.Label(box, text="HP").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        row = ttk.Frame(box)
+        row.grid(row=0, column=1, sticky="w")
         self.my_hp = tk.StringVar(value="")
         self.hp_hold = self.hp_editing = 0
         self.hp_field = ttk.Spinbox(row, textvariable=self.my_hp, width=8, justify="right", from_=1, to=9999,
                                     command=self.set_my_hp)            # the arrows, like the stats
-        self.hp_field.pack(side="left", padx=(6, 4))
+        self.hp_field.pack(side="left", padx=(0, 4))
         self.hp_field.bind("<Return>", self.set_my_hp)
         self.hp_field.bind("<FocusOut>", self.set_my_hp)
         self.hp_field.bind("<Key>", lambda e: setattr(self, "hp_editing", 1))
         self.hp_max = tk.StringVar(value="")
         ttk.Label(row, textvariable=self.hp_max, width=7).pack(side="left")                              # "/ 659"
-        self.action_button(row, "hp_low").pack(side="left", padx=(8, 4))
-        self.action_button(row, "hp_full").pack(side="left")
-        line = 1
-        for action in ("no_damage", "no_death", "stamina", "mp", "inf_items", "no_roll", "one_hit", "body_form", "save_pos", "load_pos"):
-            self.action_row(frame, line, action, pady={"body_form": (10, 0), "save_pos": (4, 0), "load_pos": (4, 0)}.get(action, 0))
-            line += 1
-        box = ttk.LabelFrame(frame, text="STATS", padding=6)
-        box.grid(row=line, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        self.action_button(row, "hp_full").pack(side="left", padx=(8, 4))
+        self.action_button(row, "hp_low").pack(side="left", padx=(0, 4))
+        self.action_button(row, "body_form", width=12).pack(side="left")
         self.stat_vars, self.stat_shown = {}, {}
         self.stats_sent = 0
+        ttk.Label(box, text="Souls").grid(row=1, column=0, sticky="w", padx=(0, 10), pady=(6, 0))
+        self.stat_vars["souls"], self.stat_shown["souls"] = tk.StringVar(value=""), ""
+        field = ttk.Entry(box, textvariable=self.stat_vars["souls"], width=12, justify="right")
+        field.grid(row=1, column=1, sticky="w", pady=(6, 0))
+        field.bind("<Return>", self.apply_stats)
+        field.bind("<FocusOut>", self.apply_stats)
+
+        box = self.box(page, "Stats")
+        self.level = tk.StringVar(value="Load a character to see its stats")
+        ttk.Label(box, textvariable=self.level).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
         for index, (key, label, _) in enumerate(STATS):
-            col = 0 if index < 4 else 2
-            ttk.Label(box, text=label).grid(row=index % 4, column=col, sticky="w", padx=(0, 6))
+            line, col = 1 + index % 4, 0 if index < 4 else 2
+            ttk.Label(box, text=label).grid(row=line, column=col, sticky="w", padx=(0, 10))
             self.stat_vars[key], self.stat_shown[key] = tk.StringVar(value=""), ""
             field = ttk.Spinbox(box, textvariable=self.stat_vars[key], width=8, justify="right",
                                 from_=1, to=99, command=self.apply_stats)    # the arrows
-            field.grid(row=index % 4, column=col + 1, sticky="w", pady=1, padx=(0, 16))
+            field.grid(row=line, column=col + 1, sticky="w", pady=1, padx=(0, 28))
             field.bind("<Return>", self.apply_stats)
             field.bind("<FocusOut>", self.apply_stats)
-        ttk.Label(box, text="Souls").grid(row=4, column=0, sticky="w", pady=(6, 0))
-        self.stat_vars["souls"], self.stat_shown["souls"] = tk.StringVar(value=""), ""
-        field = ttk.Entry(box, textvariable=self.stat_vars["souls"], width=12, justify="right")
-        field.grid(row=4, column=1, columnspan=2, sticky="w", pady=(6, 0))
-        field.bind("<Return>", self.apply_stats)
-        field.bind("<FocusOut>", self.apply_stats)
-        self.level = tk.StringVar(value="Load a character to see its stats")
-        ttk.Label(box, textvariable=self.level).grid(row=4, column=3, sticky="w", pady=(6, 0))
-        ttk.Label(frame, text="Changes are saved by the game: back up your save first.",
-                  foreground="#8a8a8a").grid(row=line + 1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+        box = self.box(page, "Equipment")
+        for line, hand in enumerate(("right", "left")):
+            ttk.Label(box, text="%s hand" % hand.capitalize()).grid(row=line, column=0, sticky="w", padx=(0, 12))
+            for place, what in enumerate(("repair", "break"), 1):
+                self.action_button(box, "%s_%s" % (what, hand), text=what.capitalize(), width=10).grid(
+                    row=line, column=place, padx=(0, 6), pady=1)
+        box = self.box(page, "Position")
+        for action in ("save_pos", "load_pos"):
+            self.action_button(box, action, width=16).pack(side="left", padx=(0, 6))
+        self.note(page, "Changes are saved by the game: back up your save first.").pack(anchor="w", pady=(6, 0))
 
     def build_enemies(self, frame):
         tk, ttk = self.tk, self.ttk
-        general = ttk.LabelFrame(frame, text="ENEMIES", padding=6)
-        general.grid(row=0, column=0, columnspan=3, sticky="ew")
-        for line, action in enumerate(("all_damage", "all_death", "ai_off")):
-            self.action_row(general, line, action)
-        box = ttk.LabelFrame(frame, text="LOCKED-ON TARGET", padding=6)
-        box.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(10, 0))
-        for col in range(3):
-            box.columnconfigure(col, weight=1)
-        self.action_row(box, 0, "tgt_freeze")
-        ttk.Button(box, text="Target window (on/off)", width=28, command=self.open_target).grid(
-            row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
-        hp = ttk.Frame(box)
-        hp.grid(row=2, column=0, columnspan=3, pady=(8, 0))                 # centred
-        ttk.Label(hp, text="HP").pack(side="left")
-        self.target_hp = tk.StringVar()
-        entry = ttk.Spinbox(hp, textvariable=self.target_hp, width=10, justify="right", from_=0, to=9999999,
-                            command=self.target_set_hp)                       # the arrows, like the stats
-        entry.pack(side="left", padx=(6, 4))
-        ttk.Button(hp, text="Set HP", width=8, command=self.target_set_hp).pack(side="left")
-        entry.bind("<Return>", lambda e: self.target_set_hp())
-        steps = ttk.Frame(box)
-        steps.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 0))
-        for text, percent in (("Full", 100), ("75%", 75), ("50%", 50), ("25%", 25)):
-            ttk.Button(steps, text=text, width=4,
-                       command=lambda p=percent: self.send("target_hp_pct", p)).pack(side="left", fill="x", expand=True, padx=(0, 4))
-        self.action_button(steps, "tgt_kill", width=4).pack(side="left", fill="x", expand=True)
+        page = ttk.Frame(frame)
+        page.grid(row=0, column=0, sticky="ew")
+        box = self.box(page, "Locked-on target")
+        box.columnconfigure(0, weight=1)
         self.main_text = tk.StringVar(value="Not locked on")
-        ttk.Label(box, textvariable=self.main_text).grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        fx = ttk.Frame(box)
-        fx.grid(row=5, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        top = ttk.Frame(box)
+        top.grid(row=0, column=0, sticky="ew")
+        ttk.Label(top, textvariable=self.main_text).pack(side="left", padx=(0, 16))
         self.main_fx = {}
         for name in dict.fromkeys(TARGET_STATUS.values()):
             shown = tk.StringVar(value="")
-            ttk.Label(fx, textvariable=shown, font=("Segoe UI", 10, "bold"), foreground=STATUS_COLOURS[name], width=10).pack(side="left")
+            ttk.Label(top, textvariable=shown, font=("Segoe UI", 10, "bold"), foreground=STATUS_COLOURS[name], width=10).pack(side="left")
             self.main_fx[name] = shown
         self.main_bars = {}
         for row, name in enumerate(TARGET_BARS):
             label = tk.StringVar(value=name)
-            ttk.Label(box, textvariable=label).grid(row=6 + 2 * row, column=0, columnspan=3, sticky="w", pady=(4, 0))
+            ttk.Label(box, textvariable=label).grid(row=1 + 2 * row, column=0, sticky="w", pady=(4, 0))
+            if name == "Poise":         # text only
+                self.main_bars[name] = (label, None, None)
+                continue
             bar = tk.Canvas(box, width=BAR_WIDTH, height=12, bg="#2b2b2b", highlightthickness=0)
-            bar.grid(row=7 + 2 * row, column=0, columnspan=3, sticky="ew")          # stretches with the window
+            bar.grid(row=2 + 2 * row, column=0, sticky="ew")          # stretches with the window
             fill = bar.create_rectangle(0, 0, 0, 12, width=0, fill=BAR_COLOURS[name])
             self.main_bars[name] = (label, bar, fill)
         self.target_window = None
 
-    def build_travel(self, frame):
+        box = self.box(page, "Set its HP")
+        steps = ttk.Frame(box)
+        steps.pack(fill="x")
+        for text, percent in (("Full", 100), ("75%", 75), ("50%", 50), ("25%", 25)):
+            ttk.Button(steps, text=text, width=4,
+                       command=lambda p=percent: self.send("target_hp_pct", p)).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.action_button(steps, "tgt_kill", width=4).pack(side="left", fill="x", expand=True)
+        hp = ttk.Frame(box)
+        hp.pack(fill="x", pady=(6, 0))
+        self.target_hp = tk.StringVar()
+        entry = ttk.Spinbox(hp, textvariable=self.target_hp, width=10, justify="right", from_=0, to=9999999,
+                            command=self.target_set_hp)                       # the arrows, like the stats
+        entry.pack(side="left", padx=(0, 4))
+        ttk.Button(hp, text="Set HP", width=8, command=self.target_set_hp).pack(side="left")
+        entry.bind("<Return>", lambda e: self.target_set_hp())
+        self.checks["tgt_freeze"] = tk.BooleanVar(value=False)
+        ttk.Checkbutton(hp, text=self.labels["tgt_freeze"], variable=self.checks["tgt_freeze"],
+                        command=lambda: self.send("action", ("tgt_freeze",))).pack(side="right")
+
+        box = self.box(page, "Repeat attack")
+        box.columnconfigure(1, weight=1)
+        self.action_row(box, 0, "atk_repeat")
+        self.action_button(box, "atk_pick", width=16).grid(row=0, column=2, sticky="e")
+        ttk.Label(box, text="Attack").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.attack, self.attack_ids, self.attack_names = tk.StringVar(value=OWN_CHOICE), [0], [OWN_CHOICE]
+        self.attack_list = ttk.Combobox(box, textvariable=self.attack, state="readonly", values=[OWN_CHOICE])
+        self.attack_list.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(6, 0), pady=(6, 0))
+        self.attack_list.bind("<<ComboboxSelected>>", self.attack_picked)
+        self.attack_text = tk.StringVar(value="")
+        ttk.Label(box, textvariable=self.attack_text, foreground="#8a8a8a", wraplength=560, justify="left").grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        box = self.box(page, "Target window")
+        ttk.Button(box, text="Show or hide", width=16, command=self.open_target).pack(side="left", padx=(0, 10))
+        self.note(box, "These bars in a small window that stays on top of the game.").pack(side="left")
+
+    def attack_picked(self, event=None):
+        self.send("attack", self.attack_ids[max(0, self.attack_list.current())])
+
+    def show_attacks(self):
+        """The attacks seen on the locked-on enemy, and the one it was told to do."""
+        attacks = self.engine.attacks
+        self.attack_text.set(attacks.text())
+        if not self.engine.commands.empty():
+            return                                  # your pick is still under way
+        known = attacks.told["attacks"] if attacks.told else {}
+        ids, names = [0] + list(known), [OWN_CHOICE] + list(known.values())
+        if (ids, names) != (self.attack_ids, self.attack_names):
+            self.attack_ids, self.attack_names = ids, names
+            self.attack_list.configure(values=names)
+        name = known.get(attacks.current(), OWN_CHOICE)
+        if self.attack.get() != name:
+            self.attack.set(name)
+
+    def build_warps(self, frame):
+        """Worlds on the left, their places on the right."""
         tk, ttk = self.tk, self.ttk
         engine = self.engine
         self.destination = tk.StringVar(value=engine.destination)
         self.shown_spots, self.shown_destination = engine.spots_changed, engine.destination
-        ttk.Label(frame, text="Warp to").grid(row=0, column=0, sticky="w")
-        self.places = PickList(tk, ttk, frame, self.destination, height=22, width=46,
+        self.warp_group = tk.StringVar(value=self.group_of(engine.destination))
+        lists = ttk.Frame(frame)
+        lists.grid(row=0, column=0, sticky="ew")
+        groups = PickList(tk, ttk, lists, self.warp_group, height=14, width=26, on_pick=self.show_places, scroll=False)
+        groups.frame.pack(side="left", padx=(0, 8))
+        groups.configure(values=[name for name, _ in WARP_GROUPS] + [OWN_SPOTS])
+        self.places = PickList(tk, ttk, lists, self.destination, height=14, width=40,
                                on_pick=lambda: self.send("destination", self.destination.get()))
-        self.places.frame.grid(row=1, column=0, columnspan=3, sticky="w")
-        self.places.configure(values=self.place_names())
-        self.action_row(frame, 2, "warp", pady=(6, 0))
-        ttk.Label(frame, text="Your own spots (a fog gate...): stand there, name it, save.").grid(
-            row=3, column=0, columnspan=3, sticky="w", pady=(10, 2))
+        self.places.frame.pack(side="left", fill="both", expand=True)
+        self.places.box.bind("<Double-Button-1>", self.place_double_clicked)
+        self.show_places()
+        row = ttk.Frame(frame)
+        row.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.action_button(row, "warp", width=12).pack(side="left", padx=(0, 8))
+        ttk.Label(row, text="to").pack(side="left", padx=(0, 4))
+        ttk.Label(row, textvariable=self.destination, foreground=COLOURS["gold"]).pack(side="left")
+        self.note(frame, "Or double-click a place. Boss and story progress stay as they are.").grid(
+            row=2, column=0, sticky="w", pady=(4, 0))
+        box = ttk.LabelFrame(frame, text=OWN_SPOTS, padding=6)
+        box.grid(row=3, column=0, sticky="ew", pady=(10, 0))
         self.spot_name = tk.StringVar(value="")
-        ttk.Entry(frame, textvariable=self.spot_name, width=34).grid(row=4, column=0, sticky="w")
-        ttk.Button(frame, text="Save spot", width=10,
-                   command=lambda: self.send("save_spot", self.spot_name.get())).grid(row=4, column=1)
-        ttk.Button(frame, text="Delete", width=8,
-                   command=lambda: self.send("delete_spot", self.destination.get())).grid(row=4, column=2)
-        ttk.Label(frame, text="Boss and story progress stay as they are.",
-                  foreground="#8a8a8a").grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Entry(box, textvariable=self.spot_name, width=34).grid(row=0, column=0, padx=(0, 6))
+        ttk.Button(box, text="Save here", width=10,
+                   command=lambda: self.send("save_spot", self.spot_name.get())).grid(row=0, column=1, padx=(0, 6))
+        ttk.Button(box, text="Delete", width=8,
+                   command=lambda: self.send("delete_spot", self.destination.get())).grid(row=0, column=2)
+        self.note(box, "Stand where you want to come back to, type a name and save. Delete removes the chosen spot.").grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+    def group_of(self, name):
+        """The line of the left list a place belongs to."""
+        return next((group for group, starts in WARP_GROUPS if name.startswith(starts)), OWN_SPOTS)
+
+    def show_places(self):
+        self.places.configure(values=[name for name in self.place_names() if self.group_of(name) == self.warp_group.get()])
+
+    def place_double_clicked(self, event=None):
+        if self.places.values:                      # an empty list has nothing under the mouse
+            self.send("destination", self.destination.get())
+            self.send("action", ("warp",))
 
     def build_items(self, frame):
         tk, ttk = self.tk, self.ttk
@@ -6255,10 +6825,12 @@ class Window:
         self.weapon = tk.StringVar(value=next(iter(self.catalogs["Weapon"])))
         self.infusion, self.upgrade = tk.StringVar(), tk.StringVar()
         self.amount, self.weapon_filter = tk.StringVar(value="1"), tk.StringVar(value="")
+        frame.columnconfigure(0, weight=0)
+        frame.columnconfigure(1, weight=1)
         left = ttk.Frame(frame)
         left.grid(row=0, column=0, sticky="nw", padx=(0, 10))
         right = ttk.Frame(frame)
-        right.grid(row=0, column=1, columnspan=2, sticky="nw")
+        right.grid(row=0, column=1, sticky="nw")
         top = ttk.Frame(left)
         top.pack(anchor="w")
         search = ttk.Entry(top, textvariable=self.weapon_filter, width=16)
@@ -6266,14 +6838,14 @@ class Window:
         search.bind("<KeyRelease>", self.weapon_filtered)
         ttk.Button(top, text="Clear", width=6, command=self.search_cleared).pack(side="left", padx=(4, 0))
         ttk.Label(left, text="Search everything", foreground="#8a8a8a").pack(anchor="w")
-        self.kinds = PickList(tk, ttk, left, self.kind, height=11, width=22, on_pick=self.kind_chosen, scroll=False)
+        self.kinds = PickList(tk, ttk, left, self.kind, height=16, width=22, on_pick=self.kind_chosen, scroll=False)
         self.kinds.frame.pack(anchor="w", pady=(6, 0))
         self.kinds.configure(values=[name for name, _ in KIND_NAMES])
-        self.weapon_box = PickList(tk, ttk, right, self.weapon, height=16, width=34, on_pick=self.weapon_chosen)
+        self.weapon_box = PickList(tk, ttk, right, self.weapon, height=21, width=40, on_pick=self.weapon_chosen)
         self.weapon_box.frame.pack(anchor="w")
         self.weapon_box.configure(values=list(self.catalogs["Weapon"]))
         low = ttk.Frame(frame)
-        low.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        low.grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Label(low, text="Infusion").grid(row=0, column=0, sticky="w")
         self.infusion_box = ttk.Combobox(low, textvariable=self.infusion, state="readonly", width=14)
         self.infusion_box.grid(row=0, column=1, sticky="w", padx=(4, 12))
@@ -6282,26 +6854,40 @@ class Window:
         self.upgrade_box = ttk.Combobox(low, textvariable=self.upgrade, state="readonly", width=5)
         self.upgrade_box.grid(row=0, column=3, sticky="w", padx=(4, 0))
         row = ttk.Frame(frame)
-        row.grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        row.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Label(row, text="Amount").pack(side="left")
         ttk.Spinbox(row, textvariable=self.amount, width=8, justify="right", from_=1, to=MAX_AMMO).pack(side="left", padx=(6, 12))
-        ttk.Button(row, text="Spawn", width=12, command=self.weapon_picked).pack(side="left")
+        ttk.Button(row, text="Give", width=12, command=self.weapon_picked).pack(side="left")
         ttk.Label(frame, text="Offline only. Back up your save first.",
-                  foreground="#8a8a8a").grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+                  foreground="#8a8a8a").grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.weapon_chosen()
 
-    def build_utility(self, frame):
+    def build_menus(self, frame):
         tk, ttk = self.tk, self.ttk
-        self.action_row(frame, 0, "noclip")
-        tk.Label(frame, text="Up and down with the right stick", bg="#2e2e2b", fg="#d9b26a", anchor="w", padx=8, pady=3).grid(
-            row=1, column=0, columnspan=3, sticky="ew", pady=(2, 6))
-        ttk.Button(frame, text="Spell Memorization", width=28, command=self.open_magic).grid(
-            row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        self.magic_window, self.shown_magic, self.magic_tick = None, 0, 0
-        self.action_row(frame, 3, "phalanx_door", pady=(4, 0))
-        self.action_row(frame, 4, "idol_priest", pady=(4, 0))
-        box = ttk.LabelFrame(frame, text="WORLD TENDENCY", padding=6)
-        box.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        page = ttk.Frame(frame)
+        page.grid(row=0, column=0, sticky="ew")
+        self.shop = tk.StringVar(value=self.engine.shop)
+        shops = self.box(page, "Shops and teachers")
+        self.shop_box = PickList(tk, ttk, shops, self.shop, height=len(SHOPS), width=40, scroll=False,
+                                 on_pick=lambda: self.send("shop", self.shop.get()))
+        self.shop_box.frame.pack(fill="x")
+        self.shop_box.configure(values=[name for name, _, _ in SHOPS])
+        self.shop_box.box.bind("<Double-Button-1>", lambda e: self.send("action", ("open_shop",)))
+        self.action_button(shops, "open_shop", width=17, text="Open").pack(anchor="w", pady=(6, 0))
+        for title, actions in (("Storage", ("take_items", "store_items")),
+                               ("Blacksmith", ("repair_menu", "upgrade_boldwin", "upgrade_ed")),
+                               ("Level up, spells and miracles", ("level_up", "memorize_spells", "memorize_miracles"))):
+            box = self.box(page, title)
+            for action in actions:
+                self.action_button(box, action, width=17).pack(side="left", padx=(0, 6))
+        self.note(page, "Opens the game's own menu, wherever you are. Close it with the controller, as usual.\n"
+                        "Everything a merchant ever sells is there from the start.").pack(anchor="w", pady=(8, 0))
+
+    def build_world(self, frame):
+        tk, ttk = self.tk, self.ttk
+        page = ttk.Frame(frame)
+        page.grid(row=0, column=0, sticky="ew")
+        box = self.box(page, "World tendency")
         self.world_vars, self.world_values, self.tendency_sent = {}, {}, 0
         for line, (key, name, _) in enumerate(WORLDS):
             ttk.Label(box, text="%s. %s" % (key, name)).grid(row=line, column=0, sticky="w", padx=(0, 20))
@@ -6311,28 +6897,48 @@ class Window:
             combo.grid(row=line, column=1, sticky="w", pady=1)
             combo.bind("<<ComboboxSelected>>", lambda event, k=key: self.tendency_picked(k))
             ttk.Label(box, textvariable=self.world_values[key], foreground="#8a8a8a", width=5).grid(row=line, column=2, sticky="e")
-        ttk.Label(frame, text="Set it in the Nexus: a world takes it when you next enter.",
-                  foreground="#8a8a8a").grid(row=6, column=0, columnspan=3, sticky="w", pady=(4, 0))
         both = ttk.Frame(box)                                   # on the right of the boxes, one above the other
         both.grid(row=0, column=3, rowspan=len(WORLDS), sticky="n", padx=(16, 0))
         self.action_button(both, "all_pbwt", width=16).pack()
         self.action_button(both, "all_pwwt", width=16).pack(pady=(4, 0))
-        hits = ttk.LabelFrame(frame, text="HITBOXES IN THE GAME", padding=6)
-        hits.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(10, 0))
-        self.hitbox_button = ttk.Button(hits, text="Install", width=12, command=self.hitbox_clicked)
-        self.hitbox_button.grid(row=0, column=0, sticky="nw", padx=(0, 10))
+        self.note(box, "Set it in the Nexus: a world takes it when you next enter.").grid(
+            row=len(WORLDS), column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.build_new_game(self.box(page, "New game"))
+        box = self.box(page, "Shortcuts")
+        for action in ("phalanx_door", "idol_priest", "skip_tutorial"):
+            self.action_button(box, action, width=None).pack(side="left", padx=(0, 6))
+
+    def build_debug(self, frame):
+        """What the game mod can make the game show."""
+        tk, ttk = self.tk, self.ttk
+        self.views_text = tk.StringVar(value="")
+        self.views_note = ttk.Label(frame, textvariable=self.views_text, wraplength=600, justify="left")
+        self.views_note.grid(row=0, column=0, sticky="w", pady=(0, 8))
+        page = ttk.Frame(frame)
+        page.grid(row=1, column=0, sticky="ew")
+        left, right = self.two_columns(page)
+        self.ticks(self.box(left, "Show"), ("hit_chars", "hit_attacks", "view_hurt", "view_solid", "view_navmesh",
+                                            "view_areas", "view_paths", "view_sight", "view_sound"))
+        self.ticks(self.box(right, "Hide"), ("hide_map", "hide_objects", "hide_chars", "hide_effects"),
+                   texts={"hide_map": "Map", "hide_objects": "Objects", "hide_chars": "Characters", "hide_effects": "Effects"})
+        self.ticks(self.box(right, "Options"), ("hit_through", "hit_filled", "view_3d"))
+
+    def build_mod(self, setup):
+        """What the plugin does, and its install button. More than one tab needs it: the views, and the enemies' attacks."""
+        tk, ttk = self.tk, self.ttk
+        info = ttk.Frame(setup, padding=(10, 8), style="Info.TFrame")
+        info.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        setup.columnconfigure(1, weight=1)
+        for line, (what, text) in enumerate(MOD_INFO):
+            ttk.Label(info, text=what, foreground=COLOURS["gold"], style="Info.TLabel").grid(
+                row=line, column=0, sticky="nw", padx=(0, 12), pady=1)
+            ttk.Label(info, text=text, wraplength=480, justify="left", style="Info.TLabel").grid(
+                row=line, column=1, sticky="w", pady=1)
+        self.hitbox_button = ttk.Button(setup, text="Install", width=12, command=self.hitbox_clicked)
+        self.hitbox_button.grid(row=1, column=0, sticky="nw", padx=(0, 10))
         self.hitbox_text = tk.StringVar(value="")
-        ttk.Label(hits, textvariable=self.hitbox_text, wraplength=290, justify="left").grid(row=0, column=1, sticky="w")
-        ticks = ttk.Frame(hits)
-        ticks.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        for index, (action, text) in enumerate((("hit_chars", "Characters"), ("hit_filled", "Filled shapes"),
-                                                ("hit_attacks", "Attacks"), ("hit_through", "Seen through walls"))):
-            self.checks[action] = tk.BooleanVar(value=False)
-            ttk.Checkbutton(ticks, text=text, variable=self.checks[action],
-                            command=lambda a=action: self.send("action", (a,))).grid(
-                row=index // 2, column=index % 2, sticky="w", padx=(0, 30))
+        ttk.Label(setup, textvariable=self.hitbox_text, wraplength=460, justify="left").grid(row=1, column=1, sticky="w")
         self.hitbox_state, self.hitbox_updated, self.hitbox_tick = None, False, 0
-        self.show_hitboxes()
 
     def hitbox_plugin(self):
         folder = soulbrandt_data_dir(self.settings.get("game"))
@@ -6353,8 +6959,8 @@ class Window:
                     if str(e) != plugin.LOCKED:
                         raise
             text = {"unknown": "Start Soulbrandt once first: its folder was not found.",
-                    "missing": "This copy of the app came without the plugin.",
-                    "absent": "Not installed. The game goes offline while it is on.",
+                    "missing": "This copy of the app came without the game mod.",
+                    "absent": "Not installed. Close the game, then press Install.",
                     "old": "A new version is ready. It installs itself once the game is closed.",
                     "new": "%s Now start Soulbrandt, open Mods (F1), choose hitboxes.dll under Plugins, then I trust it "
                            "and Restart now." % ("Updated." if self.hitbox_updated else "Installed."),
@@ -6364,6 +6970,9 @@ class Window:
             state, text = "error", str(e)
         self.hitbox_state = state
         self.hitbox_text.set(text)
+        ready = state == "allowed"
+        self.views_text.set("" if ready else "These need the game mod: see the Settings tab.")
+        self.views_note.grid() if not ready else self.views_note.grid_remove()
         self.hitbox_button.configure(text="Remove" if state in ("old", "new", "allowed") else "Install",
                                      state="normal" if state in ("absent", "old", "new", "allowed") else "disabled")
 
@@ -6372,25 +6981,24 @@ class Window:
             plugin = self.hitbox_plugin()
             if self.hitbox_state == "absent":
                 moved = plugin.install()
-                self.message.set("Hitbox view installed. Allow it in Soulbrandt's Mods window (F1).%s" % (
-                    " Your mods stay on; to turn one on or off there, remove the hitbox view first." if moved else ""))
+                self.message.set("Game mod installed. Allow it in Soulbrandt's Mods window (F1).%s" % (
+                    " Your mods stay on; to turn one on or off there, remove the game mod first." if moved else ""))
             else:
                 plugin.remove()
-                self.message.set("Hitbox view removed.")
+                self.message.set("Game mod removed.")
             self.hitbox_updated = False
         except (CheatError, OSError) as e:
             self.message.set("Error: %s" % e)
         self.show_hitboxes()
 
-    def build_game(self, frame):
+    def build_new_game(self, box):
+        """What a new character starts with."""
         tk, ttk = self.tk, self.ttk
         saved = self.settings.get("start_weapon") if isinstance(self.settings.get("start_weapon"), dict) else {}
         weapons = list(self.catalogs["Weapon"])
         self.sw_name = tk.StringVar(value=saved.get("name") if saved.get("name") in weapons else weapons[0])
         self.sw_infusion, self.sw_upgrade = tk.StringVar(value="None"), tk.StringVar(value="0")   # the start weapon is plain
         self.sw_filter = tk.StringVar(value="")
-        box = ttk.LabelFrame(frame, text="AT THE START OF A NEW GAME", padding=6)
-        box.grid(row=0, column=0, columnspan=3, sticky="ew")
         top = ttk.Frame(box)
         top.grid(row=0, column=0, sticky="w")
         ttk.Label(top, text="Search weapons:").pack(side="left")
@@ -6415,25 +7023,30 @@ class Window:
         self.start_text = tk.StringVar(value="")
         ttk.Label(box, textvariable=self.start_text, foreground="#8a8a8a").grid(row=5, column=0, sticky="w", pady=(4, 0))
         self.sw_weapon_chosen()
-        for line, action in enumerate(("speed", "speed_up", "speed_down", "skip_tutorial", "to_title"), start=1):
-            self.action_row(frame, line, action, pady=(10, 0) if line == 1 else 0)
+
+    def build_settings(self, frame):
+        tk, ttk = self.tk, self.ttk
+        page = ttk.Frame(frame)
+        page.grid(row=0, column=0, sticky="ew")
+        box = self.box(page, "Game")
         self.path = tk.StringVar(value=self.settings.get("game") or "Game program: not chosen yet")
-        ttk.Label(frame, textvariable=self.path, wraplength=380).grid(row=6, column=0, columnspan=3, sticky="w", pady=(10, 2))
-        ttk.Button(frame, text="Choose Soulbrandt.exe...", command=self.choose).grid(row=7, column=0, sticky="w")
+        ttk.Label(box, textvariable=self.path, wraplength=600).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        ttk.Button(box, text="Choose Soulbrandt.exe...", command=self.choose).grid(row=1, column=0, padx=(0, 6))
+        ttk.Button(box, text="Find game", command=lambda: self.send("find", None)).grid(row=1, column=1, padx=(0, 10))
+        self.note(box, "Find game looks again for a game that is running.").grid(row=1, column=2, sticky="w")
+        self.build_mod(self.box(page, "Game mod"))
+        box = self.box(page, "Updates")
+        self.test_builds = tk.BooleanVar(value=bool(self.settings.get("test_builds")))
+        self.test_check = ttk.Checkbutton(box, text="Get test builds", variable=self.test_builds, command=self.test_builds_picked)
+        self.test_check.pack(anchor="w")
+        self.note(box, "Check for updates, at the top right, then also offers the newest test build.").pack(anchor="w", pady=(2, 0))
 
     def paint_tabs(self, book, hover=None):
-        """The tab buttons: red when chosen, grey when pointed at, dark otherwise."""
         try:
             chosen = TABS[book.index("current")]
         except Exception:
             chosen = TABS[0]
-        for name, label in self.tab_buttons.items():
-            if name == chosen:
-                label.configure(bg="#9a2b2b", fg="#ffffff")
-            elif name == hover:
-                label.configure(bg=COLOURS["panel"], fg=COLOURS["text"])
-            else:
-                label.configure(bg=COLOURS["bg"], fg=COLOURS["muted"])
+        self.paint_tab_row(self.tab_buttons, chosen, hover)
 
     def style_title_bar(self, win, caption=BANNER_RED, text="#f0e6d2", border="#2b0a0a"):
         """The window's own title bar in red with cream lettering (Windows 11; Windows 10 only gets its dark mode).
@@ -6485,8 +7098,10 @@ class Window:
             style.configure("TLabel", background=CARD, foreground=TEXT)
             style.configure("Outer.TFrame", background=BG)
             style.configure("Outer.TLabel", background=BG, foreground=TEXT)
+            style.configure("Info.TFrame", background=PANEL)
+            style.configure("Info.TLabel", background=PANEL, foreground=TEXT)
             style.configure("TLabelframe", background=CARD, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD)
-            style.configure("TLabelframe.Label", background=CARD, foreground=GOLD)
+            style.configure("TLabelframe.Label", background=CARD, foreground=GOLD, font=(face or "TkDefaultFont", 11, "bold"))
             style.configure("TNotebook", background=BG, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD,
                             borderwidth=1, tabmargins=(0, 0, 0, 0))
             style.configure("TButton", background=PANEL, foreground=TEXT, bordercolor=LINE, lightcolor=PANEL,
@@ -6544,15 +7159,15 @@ class Window:
             save_settings(self.settings)
         self.pos_seen[key] = here
 
-    def speed_picked(self, event=None):
+    def speed_picked(self, action):
         """A speed chosen with the arrows, or typed (with a point or a comma)."""
         try:
-            value = float(self.speed.get().replace(",", ".").strip().rstrip("x"))
+            value = float(self.speed_boxes[action].get().replace(",", ".").strip().rstrip("x"))
         except ValueError:
             value = float("nan")
-        self.shown_speed = None         # show what the engine settles on
-        if math.isfinite(value) and snap_speed(value) != self.engine.speed.chosen:
-            self.send("action", ("speed", value))
+        self.shown_speeds.pop(action, None)         # show what the engine settles on
+        if math.isfinite(value) and snap_speed(value) != self.engine.speeds[action].chosen:
+            self.send("action", (action, value))
 
     def noclip_speed_picked(self, event=None):
         """The fly speed, chosen with the arrows or typed."""
@@ -6636,7 +7251,7 @@ class Window:
             else:
                 path = self.choose()
         if not path:
-            return self.message.set("No game chosen. Use \"Choose Soulbrandt.exe...\" on the Game tab.")
+            return self.message.set("No game chosen. Use \"Choose Soulbrandt.exe...\" on the Settings tab.")
         self.show_hitboxes()                        # brings an older hitbox plugin up to date before the game loads it
         try:
             self.launch(path)
@@ -6813,6 +7428,9 @@ class Window:
         for row, name in enumerate(TARGET_BARS, start=1):
             label = tk.StringVar(value=name)
             ttk.Label(box, textvariable=label, width=30).grid(row=2 * row - 1, column=0, sticky="w", pady=(4, 0))
+            if name == "Poise":         # text only
+                self.target_bars[name] = (label, None, None)
+                continue
             bar = tk.Canvas(box, width=BAR_WIDTH, height=12, bg="#2b2b2b", highlightthickness=0)
             bar.grid(row=2 * row, column=0, sticky="w")
             fill = bar.create_rectangle(0, 0, 0, 12, width=0, fill=BAR_COLOURS[name])
@@ -6838,113 +7456,6 @@ class Window:
         if self.target_window is not None:
             self.target_window.destroy()
             self.target_window = None
-
-    def open_magic(self):
-        """A window to choose which learned spells and miracles are memorized, without the trainer in the Nexus."""
-        if self.magic_window is not None:
-            self.close_magic()
-            return
-        tk, ttk = self.tk, self.ttk
-        win = self.magic_window = tk.Toplevel(self.root)
-        win.title("Spell Memorization")
-        win.columnconfigure(0, weight=1)
-        box = ttk.Frame(win, padding=8)
-        box.grid(sticky="nsew")
-        box.columnconfigure(0, weight=1)
-        self.magic_text = tk.StringVar(value="Reading...")
-        ttk.Label(box, textvariable=self.magic_text, width=48, wraplength=360).grid(row=0, column=0, sticky="w")
-        self.magic_boxes = ttk.Frame(box)
-        self.magic_boxes.grid(row=1, column=0, sticky="ew", pady=(6, 0))
-        self.magic_boxes.columnconfigure(0, weight=1)
-        self.magic_boxes.columnconfigure(1, weight=1)
-        ttk.Button(box, text="Refresh", width=10, command=lambda: self.send("magic_read", None)).grid(
-            row=2, column=0, sticky="w", pady=(8, 0))
-        self.magic_parts, self.magic_vars, self.shown_magic = [], {}, -1
-        self.place_window(win, "magic_position", (60, 60))
-        win.after(100, lambda: self.style_title_bar(win))
-        win.protocol("WM_DELETE_WINDOW", self.close_magic)
-        self.send("magic_read", None)
-
-    def close_magic(self):
-        if self.magic_window is not None:
-            self.magic_window.destroy()
-            self.magic_window = None
-
-    def memorize_clicked(self, spell_id):
-        self.send("memorize", (spell_id, bool(self.magic_vars[spell_id].get())))
-
-    def ball_pictures(self):
-        """The red, blue and empty circle pictures (PNG, transparent) if all three are there, else None (circles are drawn)."""
-        if getattr(self, "balls_loaded", False):
-            return self.ball_images
-        self.balls_loaded, self.ball_images = True, None
-        here = APP_DIR
-        try:
-            images = {}
-            for key, name in BALL_FILES.items():
-                path = next(q for q in (os.path.join(here, name), os.path.join(here, "images", name),
-                                        os.path.join(BUNDLE_DIR, "images", name)) if os.path.isfile(q))
-                images[key] = self.tk.PhotoImage(file=path)
-            self.ball_images = images
-        except Exception:
-            self.ball_images = None
-        return self.ball_images
-
-    def show_magic(self):
-        """Draw what the engine read: a tick for each learned spell or miracle, ticked when it is memorized."""
-        engine = self.engine
-        if engine.magic_done == self.shown_magic or not engine.commands.empty():
-            return
-        self.shown_magic = engine.magic_done
-        info = engine.magic_info or {}
-        for part in self.magic_parts:
-            part.destroy()
-        self.magic_parts, self.magic_vars = [], {}
-        if "error" in info or "spell" not in info:
-            self.magic_text.set(info.get("error", "Not read yet") if info else "Not read yet")
-            return
-        tk, ttk = self.tk, self.ttk
-        self.magic_text.set("")
-        row = 0
-        for kind, title in (("spell", "Spells"), ("miracle", "Miracles")):
-            learned = info[kind]["list"]
-            head = ttk.Label(self.magic_boxes, text="%s you have learned (slots)" % title if learned
-                             else "No %s learned yet (Items tab)" % title.lower(), foreground="#8a8a8a")
-            head.grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 0))
-            self.magic_parts.append(head)
-            slots, used = info[kind]["slots"], info[kind]["used"]
-            pictures = self.ball_pictures()
-            size = pictures["empty"].width() if pictures else BALL
-            balls = tk.Canvas(self.magic_boxes, width=size * max(slots, 1), height=size, highlightthickness=0)
-            balls.grid(row=row + 1, column=0, columnspan=2, sticky="ew", pady=(2, 4))    # as wide as the window
-
-            def draw_balls(event=None, c=balls, n=slots, used=used, kind=kind, pictures=pictures, size=size):
-                width = c.winfo_width()
-                width = width if isinstance(width, int) and width > 1 else size * max(n, 1)
-                c.delete("all")
-                step = width / max(n, 1)              # the slots spread evenly over the whole width
-                for i in range(n):                    # empty circles, filled from the left as slots are used
-                    x = step * (i + 0.5)
-                    if pictures:
-                        c.create_image(x, 0, image=pictures[kind if i < used else "empty"], anchor="n")
-                    else:
-                        c.create_oval(x - BALL / 2 + 2, 2, x + BALL / 2 - 2, BALL - 2, width=2, outline=BALL_COLOURS[kind],
-                                      fill=BALL_COLOURS[kind] if i < used else "")
-            balls.bind("<Configure>", draw_balls)
-            draw_balls()
-            self.magic_parts.append(balls)
-            row += 2
-            for n, (ident, name, cost, memorized) in enumerate(learned):
-                var = tk.BooleanVar(value=memorized)
-                self.magic_vars[ident] = var
-                free = info[kind]["slots"] - info[kind]["used"]
-                box = ttk.Checkbutton(self.magic_boxes, text="%s (%d)" % (name, cost), variable=var,
-                                      command=lambda i=ident: self.memorize_clicked(i))
-                if not memorized and cost > free:            # no room for it: it cannot be ticked (a memorized one can always be forgotten)
-                    box.state(["disabled"])
-                box.grid(row=row + n // 2, column=n % 2, sticky="w", padx=(0, 16))
-                self.magic_parts.append(box)
-            row += (len(learned) + 1) // 2
 
     def set_my_hp(self, event=None):
         """Your HP from the box (the arrows, Enter, or leaving the box). Only when it is not what the game has."""
@@ -6983,6 +7494,8 @@ class Window:
 
     def set_bar(self, name, fraction, bars=None):
         _, bar, fill = (bars or self.target_bars)[name]
+        if bar is None:
+            return
         width = bar.winfo_width()
         width = width if isinstance(width, int) and width > 20 else BAR_WIDTH
         bar.coords(fill, 0, 0, round(width * max(0.0, min(1.0, fraction))), 12)
@@ -7000,6 +7513,7 @@ class Window:
                     shown.set("")
                 for name in bars:
                     self.set_bar(name, 0, bars)
+                bars["Poise"][0].set("Poise")
                 continue
             ai = {True: "on", False: "off", None: "?"}[info["ai"]]
             text.set("AI %s%s" % (ai, "  (frozen)" if info["frozen"] else ""))
@@ -7008,7 +7522,12 @@ class Window:
                 shown.set(name.upper() if name in active else "")
             for name, (value, top) in info["bars"].items():
                 label = bars[name][0]
-                if name != "HP" and value >= IMMUNE:
+                if name == "Poise":
+                    label.set("Poise  %s" % (
+                        "can't be staggered now" if top is None else "every hit staggers" if not top else
+                        "hits don't stagger" if top >= POISE_GIANT else "staggers after %d more damage" % value))
+                    continue
+                if name in METERS and value >= IMMUNE:
                     label.set("%s  immune" % name)
                     self.set_bar(name, 1.0, bars)
                     continue
@@ -7021,40 +7540,42 @@ class Window:
         kind = engine.start.kind
         self.start_text.set("Character: %s" % kind if kind else "Character: none yet")
         self.show_target()
+        self.show_attacks()
         if self.target_window is not None:
             self.remember_window(self.target_window, "target_position")
         self.show_my_hp()
         self.hitbox_tick += 1
         if self.hitbox_tick % 20 == 0:              # every 2 seconds: allowed, or the game closed, in the meantime
             self.show_hitboxes()
-        if self.magic_window is not None:
-            self.show_magic()
-            self.remember_window(self.magic_window, "magic_position")
-            self.magic_tick += 1
-            if self.magic_tick % 20 == 0:       # follow what happens in the game
-                self.send("magic_read", None)
         # Only show what the engine really has on. While a click is still queued, leave the boxes alone.
         if engine.commands.empty():
             for action, on in engine.state().items():
                 self.checks[action].set(on)
-            if engine.speed.chosen != self.shown_speed:     # leaves your typing alone
-                self.shown_speed = engine.speed.chosen
-                self.speed.set("%.2f" % self.shown_speed)
+            for action, speed in engine.speeds.items():
+                if speed.chosen != self.shown_speeds.get(action):       # leaves your typing alone
+                    self.shown_speeds[action] = speed.chosen
+                    self.speed_boxes[action].set("%.2f" % speed.chosen)
         if engine.noclip.speed != self.shown_noclip and engine.commands.empty():
             self.shown_noclip = engine.noclip.speed
             self.noclip_speed.set("%g" % self.shown_noclip)
         if self.settings.get("noclip_speed") != engine.noclip.speed:
             self.settings["noclip_speed"] = engine.noclip.speed
             save_settings(self.settings)
-        if self.settings.get("speed") != engine.speed.chosen:
-            self.settings["speed"] = engine.speed.chosen
-            save_settings(self.settings)
+        for action, speed in engine.speeds.items():
+            if self.settings.get(action) != speed.chosen:
+                self.settings[action] = speed.chosen
+                save_settings(self.settings)
         if self.shown_spots != engine.spots_changed:
             self.shown_spots = engine.spots_changed
-            self.places.configure(values=self.place_names())
+            self.show_places()
         if self.shown_destination != engine.destination:     # not while your pick is still queued
             self.shown_destination = engine.destination
             self.destination.set(engine.destination)
+            self.warp_group.set(self.group_of(engine.destination))      # a spot just saved: show it
+            self.show_places()
+        if self.settings.get("shop") != engine.shop:
+            self.settings["shop"] = engine.shop
+            save_settings(self.settings)
         if self.settings.get("warp") != engine.destination:
             self.settings["warp"] = engine.destination
             save_settings(self.settings)
@@ -7078,17 +7599,12 @@ class Window:
 
     # ------------------------------------------------------------ updates
 
-    def build_updater(self, parent, row):
-        """The version, and a button that looks for a newer one on GitHub (only when pressed; nothing runs by itself)."""
-        tk, ttk = self.tk, self.ttk
-        bar = ttk.Frame(parent, style="Outer.TFrame")
-        bar.grid(row=row, column=0, sticky="ew", pady=(8, 0))
-        ttk.Label(bar, text="Version %s" % VERSION, foreground="#8f8878", style="Outer.TLabel").pack(side="left")
-        self.update_text = tk.StringVar(value="")
-        ttk.Label(bar, textvariable=self.update_text, foreground="#8f8878", wraplength=250,
-                  style="Outer.TLabel").pack(side="left", padx=10)
-        self.update_button = ttk.Button(bar, text="Check for updates", command=self.update_clicked)
+    def build_updater(self, bar):
+        """The version, and a button that looks for a newer one on GitHub (only when pressed; nothing runs by itself).
+        What it finds is said at the bottom of the window."""
+        self.update_button = self.ttk.Button(bar, text="Check for updates", command=self.update_clicked)
         self.update_button.pack(side="right")
+        self.ttk.Label(bar, text="v%s" % VERSION, foreground="#8f8878", style="Outer.TLabel").pack(side="right", padx=(10, 8))
         self.update_found, self.update_busy = None, False
         self.update_events = queue.Queue()
 
@@ -7098,7 +7614,7 @@ class Window:
         save_settings(self.settings)
         self.update_found = None
         self.update_button.configure(text="Check for updates")
-        self.update_text.set("")
+        self.message.set("")
 
     def update_clicked(self):
         if self.update_busy:
@@ -7110,13 +7626,13 @@ class Window:
         else:                                            # run from the .pyw: no exe to swap, so open the page instead
             import webbrowser
             webbrowser.open(self.update_found["page"])
-            self.update_text.set("Opened the download page.")
+            self.message.set("Opened the download page.")
 
     def update_job(self, kind, text):
         self.update_busy = True
         self.update_button.configure(state="disabled")
         self.test_check.configure(state="disabled")
-        self.update_text.set(text)
+        self.message.set(text)
         release, test_builds = self.update_found, self.test_builds.get()
 
         def work():
@@ -7143,16 +7659,16 @@ class Window:
         if kind == "found":
             if is_newer(value["version"], VERSION):
                 self.update_found = value
-                self.update_text.set("Version %s is available." % value["version"])
+                self.message.set("Version %s is available." % value["version"])
                 self.update_button.configure(text="Update to %s" % value["version"] if getattr(sys, "frozen", False)
                                              else "Open download page")
             else:
-                self.update_text.set("You have the latest version.")
+                self.message.set("You have the latest version.")
         elif kind == "restart":
-            self.update_text.set("Restarting...")
+            self.message.set("Restarting...")
             self.root.after(300, self.close)
         else:
-            self.update_text.set(value)
+            self.message.set(value)
 
     def close(self):
         if self.closing:

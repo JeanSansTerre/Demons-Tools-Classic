@@ -23,13 +23,13 @@ plugin, which you install with a button and then allow in Soulbrandt yourself.
 You need Soulbrandt with the US version of the game (BLUS30443). Windows may warn about the exe because the program
 reads and writes another program's memory; that is how it works.
 
-**Updates:** the window shows its version at the bottom. **Check for updates** asks GitHub for the latest release, only
+**Updates:** the window shows its version at the top right. **Check for updates** asks GitHub for the latest release, only
 when you press it, and nothing else in the program goes online. If there is a newer version the button becomes
 **Update to x.y.z**: it downloads the new exe, swaps it in, closes the window and starts the new one. Your
 settings, hotkeys and saved spots are kept. (Run from the `.pyw` instead of the exe, the button opens the
 download page.)
 
-**Test builds:** tick **Get test builds** at the bottom of the window to also be offered the newest test build,
+**Test builds:** tick **Get test builds** on the **Settings** tab to also be offered the newest test build,
 made after every change and before it is released. It can also be
 [downloaded here](https://github.com/JeanSansTerre/Demons-Tools-Classic/releases/download/latest-test/Demons_Tools_Classic.exe).
 
@@ -38,43 +38,86 @@ Settings, hotkeys, your saved spots and a log are written next to the exe
 
 ## What it does
 
-**Player**: no damage, no death, infinite stamina, MP, consumables and arrows, no roll or backstep, one hit kills,
-set your own HP (and CRR / full HP buttons), body form, save and load position, edit stats and souls.
+The tabs are named and ordered like those of Hunter's Practice Tool and Tools of P. **Disable all**, at the top, turns
+every cheat off, and **Quitout** goes back to the title without saving.
 
-**Enemies**: no damage and no death for everyone, AI off. For the locked-on enemy: kill, freeze, set HP (full, 75,
-50, 25 %), and live bars for HP, bleed, poison and plague with status indicators (also in a small always-on-top
-Target window).
+**Cheats**: for you, no death, no damage, no roll or backstep, infinite stamina, MP, items, arrows, durability and
+poise (hits hurt but don't stagger you), and immunity to poison, plague and bleed. For everyone, no death and no damage.
+For enemies, AI off and one hit kills. No clip (fly with the controller: left stick moves, right stick up and down).
+Game speed from 0.01x to 5x, a separate speed for you and for the enemies (in fact everyone but you; it applies to steps,
+attacks and rolls, not to falling), with faster / slower hotkeys, and freeze the game (it all but stops, loading screens
+and Quitout included, until you untick it).
 
-**Travel**: warp to archstones, fog gates and your own saved spots.
+**Player**: set your own HP (and full HP / CRR buttons), souls and stats, body form, repair or break what is in either
+hand, save and load position.
 
-**Items**: spawn weapons (with infusion and upgrade level), arrows, armor, rings, consumables, key items and upgrade
+**Enemies**: for the locked-on enemy, live bars for HP, bleed, poison and plague with status indicators, and whether hits
+stagger it (also in a small always-on-top Target window), set HP (full, 75, 50, 25 %), kill and freeze. With the game mod from the
+**Settings** tab, also: repeat its last attack, or pick which attack it does (see below).
+
+**World**: world tendency per archstone (and all Pure Black / Pure White), start options for new characters (a chosen
+starting weapon, NG+5, all Pure Black or all Pure White; they begin unticked every time the app starts), open the Phalanx
+door, kill the Fool's Idol dregling, skip the tutorial.
+
+**Warps**: archstones and fog gates, world by world, and your own saved spots.
+
+**Items**: get weapons (with infusion and upgrade level), arrows, armor, rings, consumables, key items and upgrade
 materials; learn spells and miracles. Search across all categories.
 
-**Utility**: no clip (fly with the controller: left stick moves, right stick up and down), spell and miracle
-memorization without the Nexus trainer, open the Phalanx door, kill the Fool's Idol dregling, world tendency per
-archstone (and all Pure Black / Pure White).
+**Menus**: open any merchant's shop (with everything they ever sell), learn spells and miracles, take items out of
+storage or put them in, repair, upgrade weapons with Boldwin or Ed, level up, and memorize spells and miracles, from
+anywhere. These are the game's own menus: you pay as usual, and close them with the controller.
 
-**Hitboxes in the game** (Utility tab): see below.
+**Debug**: hitboxes, navmesh, event triggers and more, drawn in the game: see below.
 
-**Game**: game speed with a ticked switch and faster / slower hotkeys, Quitout (back to the title without saving),
-skip the tutorial, and start options for new characters: NG+5, a chosen starting weapon, all Pure Black or all Pure
-White at the start. The start options begin unticked every time the app starts.
+**Settings**: where Soulbrandt is, the game mod, test builds.
 
 **Hotkeys**: every action with its key.
 
-## Hitboxes in the game
+## Hidden views in the game
 
 The game still has the code its developers used to draw hitboxes. A small plugin (`plugin/hitboxes.c`) makes it run
-again, so the shapes are drawn by the game itself. It needs Soulbrandt 0.2.2 or newer, on Windows.
+again, and uses it to draw other things players never see. It needs Soulbrandt 0.2.2 or newer, on Windows.
 
-1. On the **Utility** tab, under **Hitboxes in the game**, press **Install** while the game is closed.
+1. On the **Settings** tab, under **Game mod**, press **Install** while the game is closed.
 2. Start Soulbrandt, open **Mods** (F1), choose `hitboxes.dll` under **Plugins**, then **I trust it** and
    **Restart now**. Soulbrandt asks this for every plugin, and the app never answers for you.
-3. Tick what you want to see: **Characters**, **Attacks**, **Filled shapes** (instead of wireframes), **Seen through
-   walls** (and bodies). Each has its own hotkey on the **Hotkeys** tab. Nothing shows until you tick it, and closing the
-   app hides everything again.
+3. On the **Debug** tab, tick what you want to see. Each box has its own hotkey on the **Hotkeys** tab. Nothing shows until you tick it, and
+   closing the app hides everything again.
 
-The shape around a character is the body the game uses for collisions, not the parts of it that can be hit.
+| Box | What it shows |
+|---|---|
+| Hitboxes: characters, attacks | the body the game uses for collisions (not the parts of it that can be hit), and each attack |
+| Hurtboxes | the parts of each body that attacks can hit, up to 20 m away |
+| Map collision near you | the walls, floors and objects that stop you, which can differ from what you see, up to 12 m around you; less far where there are many |
+| Navmesh near you | the floor that enemies can walk on, up to 12 m around you |
+| Event triggers near you | the zones that the game's events watch, up to 40 m away |
+| Enemy paths | the way an enemy has worked out |
+| Enemy sight | where each enemy would see your feet, up to the first wall or obstacle, and the circle where it notices you from any side |
+| Sound range | how far the noises heard by enemies carry, as a filled circle, while they last |
+| Hide map, objects, characters, effects | stops drawing them |
+| 3D sight and sound | enemy sight within 20 m, up and down too, and sounds as balls, instead of flat on the ground |
+| Filled shapes | hitboxes, map collision and navmesh: filled, instead of lines only |
+| Show through walls | walls no longer hide the shapes; characters still hide the lines behind them, but not filled shapes |
+
+## Repeating an enemy's attack
+
+The same plugin can make an enemy do one attack over and over, to practise against it. On the **Enemies** tab, with the
+plugin running and the enemy locked on:
+
+- **Repeat last attack**: it keeps doing what it did last. If it hasn't attacked yet, it repeats its first one.
+- **Pick next attack**: it chooses by itself again, and the next attack it does becomes the repeated one.
+- **Attack**: a list of what this kind of enemy has done since you started the game. Pick one, or **Its own choice** to
+  stop. The game has numbers for most attacks, not names; **Last attack** below the list tells you which one you just saw.
+
+The enemy finishes what it is doing first, and walks up to you when the attack needs it. When it can't do the attack (it
+is flying, for example), it does something else and tries again. The choice stays when you lock on to another enemy of
+the same kind, and only the enemy you locked on to last is affected. There are hotkeys for all of it: **Repeat last
+attack**, **Pick next attack** and **Attack list: next one**. Attacks that belong to a boss's scripted scenes can't be
+repeated.
+
+## About the plugin
+
 Soulbrandt keeps the game offline while a plugin is on.
 
 When an update of the app brings a new version of the plugin, the app installs it by itself once the game is closed, and
@@ -84,18 +127,14 @@ The app adds the plugin to Soulbrandt's mod profile (`mods\soulbrandt.me3`) and 
 had no profile, it makes one with the mods you have on: Soulbrandt's Mods window then shows them but can't change them
 until you press **Remove**.
 
-## Pictures and icon
+## Icon
 
-The `images` folder holds three small pictures (`ball_red.png`, `ball_blue.png`, `ball_empty.png`) used for the slot
-circles in the Spell Memorization window, and `Demons_Tools_Classic.ico` is the window icon. The exe has them packed
-inside. They are
-fan-made, AI-assisted pictures; the slot circles echo the Demon's Souls magic menu and the icon loosely resembles the
-Nexial Binding. They are **not** under the MIT license and are not original game assets. Demon's Souls and its artwork
-belong to their respective owners, and this project is not affiliated with or endorsed by them. If a rights holder asks
-for any of these to be removed, they will be removed.
+`Demons_Tools_Classic.ico` is the window icon, packed inside the exe. It is a fan-made, AI-assisted picture that loosely
+resembles the Nexial Binding. It is **not** under the MIT license and is not an original game asset. Demon's Souls and
+its artwork belong to their respective owners, and this project is not affiliated with or endorsed by them. If a rights
+holder asks for it to be removed, it will be removed.
 
-To use your own, put files with the same names next to the exe (the pictures can also go in an `images` folder there):
-transparent PNGs of any square size, and any .ico. Run from source without them, the program draws plain circles.
+To use your own, put an .ico file with the same name next to the exe.
 
 ## Limits
 
@@ -107,7 +146,7 @@ transparent PNGs of any square size, and any .ico. Run from source without them,
 ## Credits and notes
 
 - Item and weapon id lists come from the community RPCS3 / Soulbrandt cheat tables (FearLess Cheat Engine),
-  spell slot costs and stat thresholds from the Demon's Souls wiki.
+  spell slot thresholds from the Demon's Souls wiki.
 - Inspired by SilkySouls and SilkySouls2 by borgCode. The debug-menu research owes a lot to gibbed's
   DemonsSoulsDebug.
 - Not affiliated with FromSoftware, Sony, Bluepoint or the Soulbrandt authors. Demon's Souls is a trademark of its owners.
@@ -127,7 +166,7 @@ downloads that exe.
 `1.0.1 test 12`. To try a branch before merging it, run the same workflow on that branch without **release** ticked.
 Pull requests only check that the exe builds.
 
-**The hitbox plugin:** `plugin/hitboxes.dll` is built from `plugin/hitboxes.c` and kept in the repository, because
+**The plugin for the hidden views:** `plugin/hitboxes.dll` is built from `plugin/hitboxes.c`, `plugin/collision.h` and `plugin/attacks.h` and kept in the repository, because
 players have to allow the file again each time it changes. After changing the source, build it again with MinGW-w64, in
 the `plugin` folder:
 
