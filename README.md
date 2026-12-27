@@ -38,7 +38,8 @@ Settings, hotkeys, your saved spots and a log are written next to the exe
 
 ## What it does
 
-**Player**: no damage, no death, infinite stamina, MP, consumables and arrows, no roll or backstep, one hit kills,
+**Player**: no damage, no death, infinite stamina, MP, consumables and arrows, weapons that never wear out, repair or
+break what is in either hand, immunity to poison, plague and bleed, no roll or backstep, one hit kills,
 set your own HP (and CRR / full HP buttons), body form, save and load position, edit stats and souls.
 
 **Enemies**: no damage and no death for everyone, AI off. For the locked-on enemy: kill, freeze, set HP (full, 75,
