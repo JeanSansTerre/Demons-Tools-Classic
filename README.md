@@ -38,12 +38,12 @@ Settings, hotkeys, your saved spots and a log are written next to the exe
 
 ## What it does
 
-**Player**: no damage, no death, infinite stamina, MP, consumables, arrows and durability, repair or
-break what is in either hand, immunity to poison, plague and bleed, no roll or backstep, one hit kills,
+**Player**: no damage, no death, infinite poise (hits hurt but don't stagger you), stamina, MP, consumables, arrows
+and durability, repair or break what is in either hand, immunity to poison, plague and bleed, no roll or backstep, one hit kills,
 set your own HP (and CRR / full HP buttons), body form, save and load position, edit stats and souls.
 
 **Enemies**: no damage and no death for everyone, AI off. For the locked-on enemy: kill, freeze, set HP (full, 75,
-50, 25 %), and live bars for HP, bleed, poison and plague with status indicators (also in a small always-on-top
+50, 25 %), and live bars for HP, poise, bleed, poison and plague with status indicators (also in a small always-on-top
 Target window). With the game mod from the **Game** tab, also: repeat its last attack, or pick which attack it does (see
 below).
 
