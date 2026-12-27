@@ -635,8 +635,8 @@ def snap_speed(factor):
     return min(SPEED_CHOICES, key=lambda choice: (abs(choice - factor), -choice))
 
 
-def saved_speed():
-    value = load_settings().get("speed")
+def saved_speed(action="speed"):
+    value = load_settings().get(action)
     if isinstance(value, (int, float)) and math.isfinite(value):
         return snap_speed(value)
     return 2.0
@@ -728,6 +728,71 @@ class Speed:
 
     def off(self):
         self.on = self.frozen = False
+        if self.applied:
+            self.restore()
+
+
+# Each character's own speed. The developers left it in for their debug menu ("Debug Play Speed"): the part of the
+# movement object that plays the animations multiplies the frame time by it. Steps, attacks and rolls all move the
+# character through their animations, so all of them follow; falling and turning don't.
+ANIMATIONS, PLAY_SPEED = 0x8, 0x44      # in the movement object: that part; in it: the speed (1.0 normally)
+
+
+class CharacterSpeed:
+    """The speed of you alone, or of everyone else, on top of the game speed."""
+    EVERY = 0.2         # seconds: someone new gets the speed this soon
+
+    def __init__(self, mem, name, yours, chosen=2.0):
+        self.mem, self.name, self.yours = mem, name, yours
+        self.chosen = chosen    # the number in the box (remembered between runs)
+        self.on = False
+        self.applied = False    # someone may have a speed of ours
+
+    def _message(self):
+        return "%s %.2fx%s" % (self.name, self.chosen, "" if self.on else ": tick it to use it")
+
+    def set(self, factor):
+        self.chosen = snap_speed(factor)
+        return self._message()
+
+    def toggle(self):
+        self.on = not self.on
+        return self._message() if self.on else "%s OFF (normal)" % self.name
+
+    def step(self, by):
+        self.on = True
+        at = SPEED_CHOICES.index(self.chosen) + by
+        return self.set(SPEED_CHOICES[min(max(at, 0), len(SPEED_CHOICES) - 1)])
+
+    def active(self):
+        return self.on or self.applied
+
+    def update(self):
+        self.put(self.chosen if self.on else 1.0)
+        self.applied = self.on and self.chosen != 1
+
+    def put(self, speed):
+        player, found = characters(self.mem)
+        wanted = as_word(speed)
+        ours = [as_word(choice) for choice in SPEED_CHOICES]
+        for c in [player] if self.yours else [c for c in found if c != player]:
+            try:
+                motion = self.mem.words(c + MOTION, 1)[0]
+                part = self.mem.words(motion + ANIMATIONS, 1)[0] if pointer_ok(motion) else 0
+                if not pointer_ok(part):
+                    continue
+                now = self.mem.words(part + PLAY_SPEED, 1)[0]
+                if now != wanted and now in ours:       # anything else isn't a speed
+                    self.mem.poke(part + PLAY_SPEED, wanted)
+            except CheatError:
+                continue
+
+    def restore(self):
+        self.put(1.0)
+        self.applied = False
+
+    def off(self):
+        self.on = False
         if self.applied:
             self.restore()
 
@@ -5531,6 +5596,12 @@ ACTIONS = (
     ("speed_up", "Faster", "Game", ""),
     ("speed_down", "Slower", "Game", ""),
     ("freeze", "Freeze game", "Game", ""),
+    ("my_speed", "Player speed", "Game", ""),
+    ("my_speed_up", "Player faster", "Game", ""),
+    ("my_speed_down", "Player slower", "Game", ""),
+    ("enemy_speed", "Enemy speed", "Game", ""),
+    ("enemy_speed_up", "Enemies faster", "Game", ""),
+    ("enemy_speed_down", "Enemies slower", "Game", ""),
     ("new_ng", "NG+5 on new game", "Game", ""),
     ("to_title", "Quitout", "Game", ""),
     ("body_form", "Body form", "Player", ""),
@@ -5549,7 +5620,7 @@ IN_LEVEL_ONLY = ("repair_right", "break_right", "repair_left", "break_left", "hp
                   "body_form", "skip_tutorial",
                   "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill",
                   "open_shop") + tuple(SERVICES)   # else: nothing happens
-CHECKS = ("speed", "freeze", "no_damage", "no_death", "stamina", "mp", "no_roll", "no_wear", "no_poison", "no_plague", "no_bleed",
+CHECKS = ("speed", "freeze", "my_speed", "enemy_speed", "no_damage", "no_death", "stamina", "mp", "no_roll", "no_wear", "no_poison", "no_plague", "no_bleed",
           "all_damage", "all_death", "ai_off", "one_hit", "new_ng", "new_items", "inf_items", "noclip", "start_pbwt", "start_pwwt", "tgt_freeze", "atk_repeat") + tuple(HITBOX_FLAGS)
 
 
@@ -5625,7 +5696,7 @@ class Engine:
         self.messages = queue.Queue()  # to the window
         self.info = "Looking for the game"
         self.running = True
-        self.next_cheats = self.next_others = self.next_check = self.next_items = 0.0
+        self.next_cheats = self.next_others = self.next_check = self.next_items = self.next_speeds = 0.0
 
     def reset(self):
         """Everything off, without touching the game (used when it has been closed)."""
@@ -5639,6 +5710,11 @@ class Engine:
         self.seen_effects = set()
         chosen = self.speed.chosen if hasattr(self, "speed") else saved_speed()
         self.speed = Speed(self.mem, chosen)
+        before = getattr(self, "speeds", {})
+        self.speeds = {"speed": self.speed}         # each has its tick and its number
+        for action, name, yours in (("my_speed", "Player speed", True), ("enemy_speed", "Enemy speed", False)):
+            chosen = before[action].chosen if action in before else saved_speed(action)
+            self.speeds[action] = CharacterSpeed(self.mem, name, yours, chosen)
         self.no_roll = NoRoll(self.mem)
         self.infinite = InfiniteItems(self.mem, self.require_offline)
         self.durability = Durability(self.mem, self.require_offline)
@@ -5698,9 +5774,12 @@ class Engine:
             except (CheatError, OSError):
                 self.info = "In game"
 
+    def character_speeds(self):
+        return [self.speeds["my_speed"], self.speeds["enemy_speed"]]
+
     def undo_leftover(self):
-        """Speed or no roll left in the game by an earlier run of this window: back to normal."""
-        parts = ([self.speed] if self.speed.wanted == 1 else []) + (
+        """Speeds or no roll left in the game by an earlier run of this window: back to normal."""
+        parts = ([self.speed] if self.speed.wanted == 1 else []) + [s for s in self.character_speeds() if not s.on] + (
             [] if self.no_roll.want["roll"] else [self.no_roll])
         for part in parts:
             try:
@@ -5721,7 +5800,7 @@ class Engine:
                 "no_roll": self.no_roll.want["roll"], "new_ng": self.new_game.armed, "new_items": self.new_items.armed,
                 "start_pbwt": self.start_tendency.level == "Pure Black",
                 "start_pwwt": self.start_tendency.level == "Pure White",
-                "speed": self.speed.on, "freeze": self.speed.frozen, "atk_repeat": self.attacks.on(),
+                "speed": self.speed.on, "freeze": self.speed.frozen, "my_speed": self.speeds["my_speed"].on, "enemy_speed": self.speeds["enemy_speed"].on, "atk_repeat": self.attacks.on(),
                 **{a: self.hitboxes.on(a) for a in HITBOX_FLAGS}}
 
     def _action(self, name):
@@ -5755,7 +5834,11 @@ class Engine:
                 "hp_full": lambda: set_hp(self.mem, self.require_offline, 100),
                 "save_pos": self.position.save, "load_pos": self.position.load,
                 "speed": self.speed.toggle, "speed_up": self.speed.faster,
-                "speed_down": self.speed.slower, "freeze": self.speed.freeze, "new_ng": self.new_game.toggle, "inf_items": self.infinite.toggle, "no_wear": self.durability.toggle,
+                "speed_down": self.speed.slower, "freeze": self.speed.freeze,
+                **{a: self.speeds[a].toggle for a in ("my_speed", "enemy_speed")},
+                **{a + end: lambda a=a, by=by: self.speeds[a].step(by) for a in ("my_speed", "enemy_speed")
+                   for end, by in (("_up", 1), ("_down", -1))},
+                "new_ng": self.new_game.toggle, "inf_items": self.infinite.toggle, "no_wear": self.durability.toggle,
                 "repair_right": lambda: self.durability.set("right", True),
                 "break_right": lambda: self.durability.set("right", False),
                 "repair_left": lambda: self.durability.set("left", True),
@@ -5870,7 +5953,7 @@ class Engine:
 
     def run_action(self, name, value=None):
         try:
-            message = self.speed.set(value) if name == "speed" and value else self._action(name)
+            message = self.speeds[name].set(value) if name in self.speeds and value else self._action(name)
             if message is None:
                 return                  # makes no sense right now: nothing happens
             self.say(message)
@@ -5881,7 +5964,7 @@ class Engine:
     def all_off(self):
         if self.pending:
             self.place_off()
-        for part in (self.extras, self.cheats, self.target, self.speed, self.no_roll, self.infinite, self.noclip,
+        for part in (self.extras, self.cheats, self.target, self.speed, *self.character_speeds(), self.no_roll, self.infinite, self.noclip,
                      self.durability, self.immunity,
                      self.hitboxes, self.attacks):
             try:
@@ -6024,7 +6107,7 @@ class Engine:
     def wanted(self):
         """Is there anything to keep applied (or still to undo)?"""
         e = self.extras
-        return bool(self.speed.wanted != 1 or self.speed.applied or self.new_game.armed or self.new_items.armed or self.start_tendency.level
+        return bool(self.speed.wanted != 1 or self.speed.applied or any(s.active() for s in self.character_speeds()) or self.new_game.armed or self.new_items.armed or self.start_tendency.level
                     or any(e.refill.values()) or any(e.others.values()) or e.changed
                     or self.target.want["freeze"] or self.target.frozen
                     or self.cheats.active() or self.cheats.mine
@@ -6151,6 +6234,9 @@ class Engine:
         if (self.target.want["freeze"] or self.target.frozen) and now >= self.next_target:
             self.next_target = now + 0.2
             jobs.append(self.target.update)
+        if now >= self.next_speeds:
+            self.next_speeds = now + CharacterSpeed.EVERY
+            jobs += [s.update for s in self.character_speeds() if s.active()]
         if (self.cheats.active() or self.cheats.mine) and now >= self.next_cheats:
             self.next_cheats = now + 0.1   # loading screens clear the flags
             jobs.append(self.cheats.update)
@@ -6457,6 +6543,7 @@ class Window:
         self.owner = dict((name, group) for group, names in self.catalogs.items() for name in names)
         self.base_ids = dict(self.catalogs["Weapon"], **self.catalogs["Arrow / Bolt"])
         self.build_player(self.tabs["Player"])
+        self.speed_boxes, self.shown_speeds = {}, {}            # by action: the number typed, the one shown
         self.build_enemies(self.tabs["Enemies"])
         self.build_travel(self.tabs["Travel"])
         self.build_items(self.tabs["Items"])
@@ -6512,19 +6599,20 @@ class Window:
         Hotkeys are set on the Hotkeys tab."""
         tk, ttk = self.tk, self.ttk
         label = self.labels[action]
-        if action in ("speed", "noclip"):
+        if action in self.engine.speeds or action == "noclip":
             box = ttk.Frame(parent)
             box.grid(row=row, column=0, columnspan=3, sticky="w", pady=pady)
             self.checks[action] = tk.BooleanVar(value=False)
             ttk.Checkbutton(box, text=label, variable=self.checks[action],
                             command=lambda a=action: self.send("action", (a,))).pack(side="left")
-            if action == "speed":
-                self.speed, self.shown_speed = tk.StringVar(value="%.2f" % self.engine.speed.chosen), None
-                spin = ttk.Spinbox(box, textvariable=self.speed, width=6, justify="center",
-                                   values=["%.2f" % v for v in SPEED_CHOICES], command=self.speed_picked)
+            if action != "noclip":
+                self.speed_boxes[action] = tk.StringVar(value="%.2f" % self.engine.speeds[action].chosen)
+                picked = lambda event=None, a=action: self.speed_picked(a)
+                spin = ttk.Spinbox(box, textvariable=self.speed_boxes[action], width=6, justify="center",
+                                   values=["%.2f" % v for v in SPEED_CHOICES], command=picked)
                 spin.pack(side="left", padx=6)
-                spin.bind("<Return>", self.speed_picked)
-                spin.bind("<FocusOut>", self.speed_picked)
+                spin.bind("<Return>", picked)
+                spin.bind("<FocusOut>", picked)
             else:
                 self.noclip_speed, self.shown_noclip = tk.StringVar(value="%g" % self.engine.noclip.speed), None
                 spin = ttk.Spinbox(box, textvariable=self.noclip_speed, width=4, justify="center",
@@ -6964,11 +7052,11 @@ class Window:
         self.start_text = tk.StringVar(value="")
         ttk.Label(box, textvariable=self.start_text, foreground="#8a8a8a").grid(row=5, column=0, sticky="w", pady=(4, 0))
         self.sw_weapon_chosen()
-        for line, action in enumerate(("speed", "speed_up", "speed_down", "freeze", "skip_tutorial", "to_title"), start=1):
-            self.action_row(frame, line, action, pady=(10, 0) if line == 1 else 0)
+        for line, action in enumerate(("speed", "speed_up", "speed_down", "freeze", "my_speed", "enemy_speed", "skip_tutorial", "to_title"), start=1):
+            self.action_row(frame, line, action, pady={"speed": (10, 0), "enemy_speed": (0, 6)}.get(action, 0))
         self.path = tk.StringVar(value=self.settings.get("game") or "Game program: not chosen yet")
-        ttk.Label(frame, textvariable=self.path, wraplength=380).grid(row=7, column=0, columnspan=3, sticky="w", pady=(10, 2))
-        ttk.Button(frame, text="Choose Soulbrandt.exe...", command=self.choose).grid(row=8, column=0, sticky="w")
+        ttk.Label(frame, textvariable=self.path, wraplength=380).grid(row=9, column=0, columnspan=3, sticky="w", pady=(10, 2))
+        ttk.Button(frame, text="Choose Soulbrandt.exe...", command=self.choose).grid(row=10, column=0, sticky="w")
 
     def paint_tabs(self, book, hover=None):
         """The tab buttons: red when chosen, grey when pointed at, dark otherwise."""
@@ -7093,15 +7181,15 @@ class Window:
             save_settings(self.settings)
         self.pos_seen[key] = here
 
-    def speed_picked(self, event=None):
+    def speed_picked(self, action):
         """A speed chosen with the arrows, or typed (with a point or a comma)."""
         try:
-            value = float(self.speed.get().replace(",", ".").strip().rstrip("x"))
+            value = float(self.speed_boxes[action].get().replace(",", ".").strip().rstrip("x"))
         except ValueError:
             value = float("nan")
-        self.shown_speed = None         # show what the engine settles on
-        if math.isfinite(value) and snap_speed(value) != self.engine.speed.chosen:
-            self.send("action", ("speed", value))
+        self.shown_speeds.pop(action, None)         # show what the engine settles on
+        if math.isfinite(value) and snap_speed(value) != self.engine.speeds[action].chosen:
+            self.send("action", (action, value))
 
     def noclip_speed_picked(self, event=None):
         """The fly speed, chosen with the arrows or typed."""
@@ -7587,18 +7675,20 @@ class Window:
         if engine.commands.empty():
             for action, on in engine.state().items():
                 self.checks[action].set(on)
-            if engine.speed.chosen != self.shown_speed:     # leaves your typing alone
-                self.shown_speed = engine.speed.chosen
-                self.speed.set("%.2f" % self.shown_speed)
+            for action, speed in engine.speeds.items():
+                if speed.chosen != self.shown_speeds.get(action):       # leaves your typing alone
+                    self.shown_speeds[action] = speed.chosen
+                    self.speed_boxes[action].set("%.2f" % speed.chosen)
         if engine.noclip.speed != self.shown_noclip and engine.commands.empty():
             self.shown_noclip = engine.noclip.speed
             self.noclip_speed.set("%g" % self.shown_noclip)
         if self.settings.get("noclip_speed") != engine.noclip.speed:
             self.settings["noclip_speed"] = engine.noclip.speed
             save_settings(self.settings)
-        if self.settings.get("speed") != engine.speed.chosen:
-            self.settings["speed"] = engine.speed.chosen
-            save_settings(self.settings)
+        for action, speed in engine.speeds.items():
+            if self.settings.get(action) != speed.chosen:
+                self.settings[action] = speed.chosen
+                save_settings(self.settings)
         if self.shown_spots != engine.spots_changed:
             self.shown_spots = engine.spots_changed
             self.places.configure(values=self.place_names())
