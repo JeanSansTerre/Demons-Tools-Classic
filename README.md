@@ -23,13 +23,13 @@ plugin, which you install with a button and then allow in Soulbrandt yourself.
 You need Soulbrandt with the US version of the game (BLUS30443). Windows may warn about the exe because the program
 reads and writes another program's memory; that is how it works.
 
-**Updates:** the window shows its version at the bottom. **Check for updates** asks GitHub for the latest release, only
+**Updates:** the window shows its version at the top right. **Check for updates** asks GitHub for the latest release, only
 when you press it, and nothing else in the program goes online. If there is a newer version the button becomes
 **Update to x.y.z**: it downloads the new exe, swaps it in, closes the window and starts the new one. Your
 settings, hotkeys and saved spots are kept. (Run from the `.pyw` instead of the exe, the button opens the
 download page.)
 
-**Test builds:** tick **Get test builds** at the bottom of the window to also be offered the newest test build,
+**Test builds:** tick **Get test builds** on the **Settings** tab to also be offered the newest test build,
 made after every change and before it is released. It can also be
 [downloaded here](https://github.com/JeanSansTerre/Demons-Tools-Classic/releases/download/latest-test/Demons_Tools_Classic.exe).
 
@@ -38,34 +38,39 @@ Settings, hotkeys, your saved spots and a log are written next to the exe
 
 ## What it does
 
-**Player**: no damage, no death, infinite poise (hits hurt but don't stagger you), stamina, MP, consumables, arrows
-and durability, repair or break what is in either hand, immunity to poison, plague and bleed, no roll or backstep, one hit kills,
-set your own HP (and CRR / full HP buttons), body form, save and load position, edit stats and souls.
+The tabs are named and ordered like those of Hunter's Practice Tool and Tools of P. **Disable all**, at the top, turns
+every cheat off, and **Quitout** goes back to the title without saving.
 
-**Enemies**: no damage and no death for everyone, AI off. For the locked-on enemy: kill, freeze, set HP (full, 75,
-50, 25 %), and live bars for HP, bleed, poison and plague with status indicators, and whether hits stagger it (also in a small
-always-on-top Target window). With the game mod from the **Game** tab, also: repeat its last attack, or pick which attack it does (see
-below).
+**Cheats**: for you, no death, no damage, no roll or backstep, infinite stamina, MP, items, arrows, durability and
+poise (hits hurt but don't stagger you), and immunity to poison, plague and bleed. For everyone, no death and no damage.
+For enemies, AI off and one hit kills. No clip (fly with the controller: left stick moves, right stick up and down).
+Game speed from 0.01x to 5x, a separate speed for you and for the enemies (in fact everyone but you; it applies to steps,
+attacks and rolls, not to falling), with faster / slower hotkeys, and freeze the game (it all but stops, loading screens
+and Quitout included, until you untick it).
 
-**Travel**: warp to archstones, fog gates and your own saved spots.
+**Player**: set your own HP (and full HP / CRR buttons), souls and stats, body form, repair or break what is in either
+hand, save and load position.
 
-**Items**: spawn weapons (with infusion and upgrade level), arrows, armor, rings, consumables, key items and upgrade
+**Enemies**: for the locked-on enemy, live bars for HP, bleed, poison and plague with status indicators, and whether hits
+stagger it (also in a small always-on-top Target window), set HP (full, 75, 50, 25 %), kill and freeze. With the game mod from the
+**Settings** tab, also: repeat its last attack, or pick which attack it does (see below).
+
+**World**: world tendency per archstone (and all Pure Black / Pure White), start options for new characters (a chosen
+starting weapon, NG+5, all Pure Black or all Pure White; they begin unticked every time the app starts), open the Phalanx
+door, kill the Fool's Idol dregling, skip the tutorial.
+
+**Warps**: archstones and fog gates, world by world, and your own saved spots.
+
+**Items**: get weapons (with infusion and upgrade level), arrows, armor, rings, consumables, key items and upgrade
 materials; learn spells and miracles. Search across all categories.
 
-**Shops**: open any merchant's shop (with everything they ever sell), learn spells and miracles, take items out of
+**Menus**: open any merchant's shop (with everything they ever sell), learn spells and miracles, take items out of
 storage or put them in, repair, upgrade weapons with Boldwin or Ed, level up, and memorize spells and miracles, from
 anywhere. These are the game's own menus: you pay as usual, and close them with the controller.
 
-**Utility**: no clip (fly with the controller: left stick moves, right stick up and down), open the Phalanx door,
-kill the Fool's Idol dregling, world tendency per archstone (and all Pure Black / Pure White).
+**Debug**: hitboxes, navmesh, event triggers and more, drawn in the game: see below.
 
-**Views**: hitboxes, navmesh, event triggers and more, drawn in the game: see below.
-
-**Game**: game speed from 0.01x to 5x with a ticked switch and faster / slower hotkeys, freeze the game (it all but
-stops, loading screens and Quitout included, until you untick it), a separate speed for you and for the enemies (in
-fact everyone but you; it applies to steps, attacks and rolls, not to falling), Quitout (back to the title without
-saving), skip the tutorial, and start options for new characters: NG+5, a chosen starting weapon, all Pure Black or all Pure
-White at the start. The start options begin unticked every time the app starts.
+**Settings**: where Soulbrandt is, the game mod, test builds.
 
 **Hotkeys**: every action with its key.
 
@@ -74,10 +79,10 @@ White at the start. The start options begin unticked every time the app starts.
 The game still has the code its developers used to draw hitboxes. A small plugin (`plugin/hitboxes.c`) makes it run
 again, and uses it to draw other things players never see. It needs Soulbrandt 0.2.2 or newer, on Windows.
 
-1. At the top of the **Game** tab, under **Game mod**, press **Install** while the game is closed.
+1. On the **Settings** tab, under **Game mod**, press **Install** while the game is closed.
 2. Start Soulbrandt, open **Mods** (F1), choose `hitboxes.dll` under **Plugins**, then **I trust it** and
    **Restart now**. Soulbrandt asks this for every plugin, and the app never answers for you.
-3. On the **Views** tab, tick what you want to see. Each box has its own hotkey on the **Hotkeys** tab. Nothing shows until you tick it, and
+3. On the **Debug** tab, tick what you want to see. Each box has its own hotkey on the **Hotkeys** tab. Nothing shows until you tick it, and
    closing the app hides everything again.
 
 | Box | What it shows |

@@ -88,10 +88,10 @@ LOG_PATH = os.path.join(APP_DIR, "soulbrandt_cheats.log")
 SETTINGS_PATH = os.path.join(APP_DIR, "soulbrandt_cheats_settings.json")
 SPOTS_PATH = os.path.join(APP_DIR, "demons_tools_spots.json")
 GAME_EXE = "Soulbrandt.exe"
-LINKS = {   # what the top of the window says
-    "closed": ("Game not running", "#e0584f"),
-    "starting": ("Soulbrandt is open, waiting for the game to load", "#e0a040"),
-    "attached": ("Attached to the game", "#6fcf6f"),
+LINKS = {   # what the red bar at the top of the window says
+    "closed": ("Game not running", "#f0c4b8"),
+    "starting": ("Soulbrandt is open, waiting for the game to load", "#ffc46b"),
+    "attached": ("Attached to the game", "#8fe08f"),
 }
 
 
@@ -912,7 +912,7 @@ class InfiniteItems:
     def toggle(self):
         self.want = not self.want
         self.keep = {}
-        return "Infinite consumables and arrows %s" % ("ON" if self.want else "OFF")
+        return "Infinite items and arrows %s" % ("ON" if self.want else "OFF")
 
     def off(self):
         self.want, self.keep = False, {}
@@ -1796,6 +1796,9 @@ def warp_list():
 
 WARPS = warp_list()
 WARP = {name: (area, point) for name, area, point in WARPS}
+OWN_SPOTS = "Your own spots"
+WARP_GROUPS = (("Nexus and tutorial", ("Nexus", "Tutorial")),) + tuple(     # the list on the left, and how its places begin
+    ("%d. %s" % (world, place), ("%d-" % world,)) for world, (_, _, place, _) in enumerate(STAGES, 1))
 FOG_SPOTS = {name: {"area": GATES[boss][0], "pos": list(GATES[boss][1]), "yaw": GATES[boss][2]}
              for name, _, point in WARPS if point is None
              for boss in GATES if name.endswith("  %s fog gate" % boss)}
@@ -4708,7 +4711,7 @@ def spell_list(mem):
 
 
 def learn_spell(mem, require_offline, spell_id):
-    """Learn a spell or miracle: status 2 (learned). Memorize it on the Shops tab."""
+    """Learn a spell or miracle: status 2 (learned). Memorize it on the Menus tab."""
     require_offline()
     if not in_level(mem):
         raise CheatError("only in the game")
@@ -5143,7 +5146,7 @@ class HitboxView:
         flags = self.flags() ^ HITBOX_FLAGS[action]
         struct.pack_into("<I", self.memory(), 0, flags)
         return "%s %s%s" % (label, "ON" if flags & HITBOX_FLAGS[action] else "OFF",
-                            "" if self.running() else " (once the game mod runs: see the Game tab)")
+                            "" if self.running() else " (once the game mod runs: see the Settings tab)")
 
     def off(self):
         if self.flags():
@@ -5221,7 +5224,7 @@ class EnemyAttacks:
         self.write()
 
     def later(self):
-        return "" if self.told else " (once the game mod runs: see the Game tab)"
+        return "" if self.told else " (once the game mod runs: see the Settings tab)"
 
     def toggle(self):
         self.ask(self.OFF if self.on() else self.LAST)
@@ -5244,7 +5247,7 @@ class EnemyAttacks:
         """The hotkey: the attack after the one it repeats now, and after the last its own choice again."""
         told = self.told
         if not told:
-            return "Enemy attack: the game mod isn't running (see the Game tab)"
+            return "Enemy attack: the game mod isn't running (see the Settings tab)"
         if not told["attacks"]:
             return "Enemy attack: none seen yet"
         turn = [0] + list(told["attacks"])
@@ -5262,7 +5265,7 @@ class EnemyAttacks:
         """One line for the window."""
         told = self.told
         if told is None:
-            return "Needs the game mod from the Game tab, running in the game."
+            return "Needs the game mod from the Settings tab, running in the game."
         attacks = told["attacks"]
         if not attacks:
             return "Lock on to an enemy and let it attack: its attacks are listed here."
@@ -5457,85 +5460,86 @@ def name_layout_keys(char_of):
 
 # (action, label, group, default hotkey or "")
 ACTIONS = (
-    ("no_damage", "No damage", "Player", ""),
-    ("no_death", "No death", "Player", ""),
-    ("stamina", "Infinite stamina", "Player", ""),
-    ("mp", "Infinite MP", "Player", ""),
-    ("inf_items", "Infinite consumables and arrows", "Player", ""),
-    ("no_wear", "Infinite durability", "Wear, status", ""),
-    ("poise", "Infinite poise", "Wear, status", ""),
-    ("repair_right", "Repair right hand", "Wear, status", ""),
-    ("break_right", "Break right hand", "Wear, status", ""),
-    ("repair_left", "Repair left hand", "Wear, status", ""),
-    ("break_left", "Break left hand", "Wear, status", ""),
-    ("no_poison", "Immune to poison", "Wear, status", ""),
-    ("no_plague", "Immune to plague", "Wear, status", ""),
-    ("no_bleed", "Immune to bleed", "Wear, status", ""),
-    ("noclip", "No clip", "Utility", ""),
-    ("hit_chars", "Hitboxes: characters", "Views", ""),
-    ("hit_attacks", "Hitboxes: attacks", "Views", ""),
-    ("view_hurt", "Hurtboxes", "Views", ""),
-    ("hit_filled", "Filled shapes", "Views", ""),
-    ("hit_through", "Show through walls", "Views", ""),
-    ("view_solid", "Map collision near you", "Views", ""),
-    ("view_navmesh", "Navmesh near you", "Views", ""),
-    ("view_areas", "Event triggers near you", "Views", ""),
-    ("view_paths", "Enemy paths", "Views", ""),
-    ("view_sight", "Enemy sight", "Views", ""),
-    ("view_sound", "Sound range", "Views", ""),
-    ("view_3d", "3D sight and sound", "Views", ""),
-    ("hide_map", "Hide the map", "Views", ""),
-    ("hide_objects", "Hide objects", "Views", ""),
-    ("hide_chars", "Hide characters", "Views", ""),
-    ("hide_effects", "Hide effects", "Views", ""),
-    ("all_damage", "No damage (everyone)", "Enemies", ""),
-    ("all_death", "No death (everyone)", "Enemies", ""),
-    ("ai_off", "AI off", "Enemies", ""),
-    ("one_hit", "One hit kills", "Player", ""),
+    ("no_death", "No death", "Cheats", ""),
+    ("no_damage", "No damage", "Cheats", ""),
+    ("no_roll", "No roll or backstep", "Cheats", ""),
+    ("stamina", "Infinite stamina", "Cheats", ""),
+    ("mp", "Infinite MP", "Cheats", ""),
+    ("inf_items", "Infinite items and arrows", "Cheats", ""),
+    ("no_wear", "Infinite durability", "Cheats", ""),
+    ("poise", "Infinite poise", "Cheats", ""),
+    ("no_poison", "Immune to poison", "Cheats", ""),
+    ("no_plague", "Immune to plague", "Cheats", ""),
+    ("no_bleed", "Immune to bleed", "Cheats", ""),
+    ("all_death", "All: no death", "Cheats", ""),
+    ("all_damage", "All: no damage", "Cheats", ""),
+    ("ai_off", "AI off", "Cheats", ""),
+    ("one_hit", "One hit kills", "Cheats", ""),
+    ("noclip", "No clip", "Movement", ""),
+    ("freeze", "Freeze game", "Movement", ""),
+    ("speed", "Game speed", "Movement", ""),
+    ("speed_up", "Faster", "Movement", ""),
+    ("speed_down", "Slower", "Movement", ""),
+    ("my_speed", "Player speed", "Movement", ""),
+    ("my_speed_up", "Player faster", "Movement", ""),
+    ("my_speed_down", "Player slower", "Movement", ""),
+    ("enemy_speed", "Enemy speed", "Movement", ""),
+    ("enemy_speed_up", "Enemies faster", "Movement", ""),
+    ("enemy_speed_down", "Enemies slower", "Movement", ""),
+    ("hp_low", "CRR", "Player", ""),
+    ("hp_full", "Full HP", "Player", ""),
+    ("body_form", "Body form", "Player", ""),
+    ("repair_right", "Repair right hand", "Player", ""),
+    ("break_right", "Break right hand", "Player", ""),
+    ("repair_left", "Repair left hand", "Player", ""),
+    ("break_left", "Break left hand", "Player", ""),
+    ("save_pos", "Save position", "Player", ""),
+    ("load_pos", "Load position", "Player", ""),
     ("tgt_kill", "Kill locked-on enemy", "Enemies", ""),
     ("tgt_freeze", "Freeze locked-on enemy", "Enemies", ""),
     ("atk_repeat", "Repeat last attack", "Enemies", ""),
     ("atk_pick", "Pick next attack", "Enemies", ""),
     ("atk_next", "Attack list: next one", "Enemies", ""),
-    ("no_roll", "No roll or backstep", "Player", ""),
-    ("hp_low", "CRR", "Player", ""),
-    ("hp_full", "Full HP", "Player", ""),
-    ("save_pos", "Save position", "Player", ""),
-    ("load_pos", "Load position", "Player", ""),
-    ("warp", "Warp", "Travel", ""),
-    ("open_shop", "Open the chosen shop", "Shops", ""),
-    ("take_items", "Take items out", "Shops", ""),
-    ("store_items", "Put items in", "Shops", ""),
-    ("repair_menu", "Repair", "Shops", ""),
-    ("upgrade_boldwin", "Upgrade: Boldwin", "Shops", ""),
-    ("upgrade_ed", "Upgrade: Ed", "Shops", ""),
-    ("level_up", "Level up", "Shops", ""),
-    ("memorize_spells", "Memorize spells", "Shops", ""),
-    ("memorize_miracles", "Memorize miracles", "Shops", ""),
-    ("speed", "Game speed", "Game", ""),
-    ("speed_up", "Faster", "Game", ""),
-    ("speed_down", "Slower", "Game", ""),
-    ("freeze", "Freeze game", "Game", ""),
-    ("my_speed", "Player speed", "Game", ""),
-    ("my_speed_up", "Player faster", "Game", ""),
-    ("my_speed_down", "Player slower", "Game", ""),
-    ("enemy_speed", "Enemy speed", "Game", ""),
-    ("enemy_speed_up", "Enemies faster", "Game", ""),
-    ("enemy_speed_down", "Enemies slower", "Game", ""),
-    ("new_ng", "NG+5 on new game", "Game", ""),
+    ("all_pbwt", "All Pure Black", "World", ""),
+    ("all_pwwt", "All Pure White", "World", ""),
+    ("new_items", "Spawn weapon at start", "World", ""),
+    ("new_ng", "NG+5 on new game", "World", ""),
+    ("start_pbwt", "All Pure Black at start", "World", ""),
+    ("start_pwwt", "All Pure White at start", "World", ""),
+    ("phalanx_door", "Open Phalanx door", "World", ""),
+    ("idol_priest", "Kill Fool's Idol dregling", "World", ""),
+    ("skip_tutorial", "Skip tutorial", "World", ""),
+    ("warp", "Warp", "Warps", ""),
+    ("open_shop", "Open the chosen shop", "Menus", ""),
+    ("take_items", "Take items out", "Menus", ""),
+    ("store_items", "Put items in", "Menus", ""),
+    ("repair_menu", "Repair", "Menus", ""),
+    ("upgrade_boldwin", "Upgrade: Boldwin", "Menus", ""),
+    ("upgrade_ed", "Upgrade: Ed", "Menus", ""),
+    ("level_up", "Level up", "Menus", ""),
+    ("memorize_spells", "Memorize spells", "Menus", ""),
+    ("memorize_miracles", "Memorize miracles", "Menus", ""),
+    ("hit_chars", "Hitboxes: characters", "Debug", ""),
+    ("hit_attacks", "Hitboxes: attacks", "Debug", ""),
+    ("view_hurt", "Hurtboxes", "Debug", ""),
+    ("view_solid", "Map collision near you", "Debug", ""),
+    ("view_navmesh", "Navmesh near you", "Debug", ""),
+    ("view_areas", "Event triggers near you", "Debug", ""),
+    ("view_paths", "Enemy paths", "Debug", ""),
+    ("view_sight", "Enemy sight", "Debug", ""),
+    ("view_sound", "Sound range", "Debug", ""),
+    ("hide_map", "Hide the map", "Debug", ""),
+    ("hide_objects", "Hide objects", "Debug", ""),
+    ("hide_chars", "Hide characters", "Debug", ""),
+    ("hide_effects", "Hide effects", "Debug", ""),
+    ("hit_through", "Show through walls", "Debug", ""),
+    ("hit_filled", "Filled shapes", "Debug", ""),
+    ("view_3d", "3D sight and sound", "Debug", ""),
     ("to_title", "Quitout", "Game", ""),
-    ("body_form", "Body form", "Player", ""),
-    ("phalanx_door", "Open Phalanx door", "Utility", ""),
-    ("idol_priest", "Kill Fool's Idol dregling", "Utility", ""),
-    ("all_pbwt", "All Pure Black", "Utility", ""),
-    ("start_pbwt", "All Pure Black at start", "Game", ""),
-    ("all_pwwt", "All Pure White", "Utility", ""),
-    ("start_pwwt", "All Pure White at start", "Game", ""),
-    ("skip_tutorial", "Skip tutorial", "Game", ""),
-    ("new_items", "Spawn weapon at start", "Game", ""),
 )
-TABS = ("Player", "Enemies", "Travel", "Items", "Shops", "Utility", "Views", "Game", "Hotkeys")
-KEY_PAGES = TABS[:1] + ("Wear, status",) + TABS[1:]      # the rest of the Player tab, so that no page is too long
+# The tabs are named and ordered like those of Hunter's Practice Tool and Tools of P.
+TABS = ("Cheats", "Player", "Enemies", "World", "Warps", "Items", "Menus", "Debug", "Hotkeys", "Settings")
+KEY_PAGES = TABS[:1] + ("Movement",) + TABS[1:] + ("Game",)    # Movement: the rest of Cheats, so that no page is too long
 IN_LEVEL_ONLY = ("repair_right", "break_right", "repair_left", "break_left", "hp_low", "hp_full", "save_pos", "load_pos", "to_title",
                   "body_form", "skip_tutorial",
                   "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill",
@@ -6343,10 +6347,18 @@ def install_update(release):
 
 # ---------------------------------------------------------------- window
 
-BANNER_RED = "#6e1c1c"                    # the top band of the window
+BANNER_RED = "#6e1c1c"                    # the title bar (Windows 11) and the bar right under it
 # the window around the tabs is darker than the tabs' contents, so the boxes stand out from the bottom row
 COLOURS = {"bg": "#0f0f0f", "card": "#1d1d1b", "panel": "#2e2e2b", "hi": "#44443f", "text": "#f0e5d1",
-           "muted": "#8f8878", "red": "#9a2b2b", "gold": "#d9b26a", "field": "#0c0c0c", "line": "#5b574d"}
+           "muted": "#8f8878", "red": "#9a2b2b", "underline": "#d03a3a", "gold": "#d9b26a", "field": "#0c0c0c", "line": "#5b574d"}
+
+
+# the box above the game mod's Install button
+MOD_INFO = (("What it is", "A small optional add-on that runs inside the game, through Soulbrandt's own Mods window."),
+            ("Debug tab", "Shows hitboxes, hurtboxes, map collision, navmesh, event triggers, enemy paths, sight and sounds, "
+                          "and hides the map, objects, characters or effects."),
+            ("Enemies tab", "Makes the locked-on enemy repeat an attack, or do the one you pick."),
+            ("Good to know", "Everything else works without it. Soulbrandt keeps the game offline while it is on."))
 
 
 class PickList:
@@ -6396,28 +6408,37 @@ class Window:
         self.choose_file, self.launch = choose_file, launch
         self.settings = load_settings()
         self.started = False
-        self.checks, self.key_labels, self.closing = {}, {}, False
+        self.checks, self.closing = {}, False
+        self.labels = {a: l for a, l, _, _ in ACTIONS}
+        self.key_labels = {a: tk.StringVar() for a in self.labels}
         for old in ("start_ng_on", "start_weapon_on", "start_tendency"):       # the start switches begin off at every launch
             self.settings.pop(old, None)
         root.title("Demon's Tools Classic")
         self.apply_style()
         root.resizable(False, False)
-        outer = ttk.Frame(root, padding=10, style="Outer.TFrame")
-        outer.grid()
-
-        head = ttk.Frame(outer, style="Outer.TFrame")
+        # the top: a red bar with the connection, version and updates, then the buttons for the game as a whole
+        head = ttk.Frame(root, padding=(10, 7), style="Banner.TFrame")
         head.grid(row=0, column=0, sticky="ew")
+        outer = ttk.Frame(root, padding=10, style="Outer.TFrame")
+        outer.grid(row=1, column=0)
         self.link = tk.StringVar(value=LINKS[engine.link][0])
-        self.link_label = ttk.Label(head, textvariable=self.link, foreground=LINKS[engine.link][1], style="Outer.TLabel")
+        self.link_label = ttk.Label(head, textvariable=self.link, foreground=LINKS[engine.link][1], style="Banner.TLabel")
         self.link_label.pack(side="left")
-        ttk.Button(head, text="Find game", command=lambda: self.send("find", None)).pack(side="right")
-        ttk.Button(head, text="Start game", command=self.start).pack(side="right", padx=6)
+        self.build_updater(head)
         self.info = tk.StringVar(value=engine.info)
-        ttk.Label(outer, textvariable=self.info, width=62, wraplength=420, style="Outer.TLabel").grid(row=1, column=0, sticky="w",
-                                                                             pady=(2, 6))
+        ttk.Label(outer, textvariable=self.info, wraplength=600, foreground=COLOURS["muted"], style="Outer.TLabel").grid(
+            row=1, column=0, sticky="w")
+        bar = ttk.Frame(outer, style="Outer.TFrame")
+        bar.grid(row=2, column=0, sticky="ew", pady=(8, 10))
+        ttk.Button(bar, text="Start game", command=self.start).pack(side="left", padx=(0, 6))
+        self.action_button(bar, "to_title", width=None).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="Disable all", command=lambda: self.send("all_off", None)).pack(side="left", padx=(0, 12))
+        self.on_top = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar, text="Always on top", variable=self.on_top, style="Outer.TCheckbutton",
+                        command=lambda: root.attributes("-topmost", self.on_top.get())).pack(side="left")
 
         holder = ttk.Frame(outer, style="Outer.TFrame")
-        holder.grid(row=2, column=0, sticky="ew")
+        holder.grid(row=3, column=0, sticky="ew")
         holder.columnconfigure(0, weight=1)
         tab_bar = ttk.Frame(holder, style="Outer.TFrame")
         tab_bar.grid(row=0, column=0, sticky="w")
@@ -6430,59 +6451,35 @@ class Window:
         self.tabs = {}
         for name in TABS:
             frame = ttk.Frame(book, padding=8)
-            frame.columnconfigure(0, minsize=240)
-            frame.columnconfigure(1, minsize=90)
-            frame.columnconfigure(2, weight=1)               # the boxes fill the tab's width
+            frame.columnconfigure(0, weight=1)               # the boxes fill the tab's width
             book.add(frame, text=name)
             self.tabs[name] = frame
-        self.labels = {a: l for a, l, _, _ in ACTIONS}
-        for action in self.labels:
-            self.key_labels[action] = tk.StringVar()
         self.catalogs = item_catalogs()
         self.owner = dict((name, group) for group, names in self.catalogs.items() for name in names)
         self.base_ids = dict(self.catalogs["Weapon"], **self.catalogs["Arrow / Bolt"])
-        self.build_player(self.tabs["Player"])
         self.speed_boxes, self.shown_speeds = {}, {}            # by action: the number typed, the one shown
+        self.build_cheats(self.tabs["Cheats"])
+        self.build_player(self.tabs["Player"])
         self.build_enemies(self.tabs["Enemies"])
-        self.build_travel(self.tabs["Travel"])
+        self.build_world(self.tabs["World"])
+        self.build_warps(self.tabs["Warps"])
         self.build_items(self.tabs["Items"])
-        self.build_shops(self.tabs["Shops"])
-        self.build_utility(self.tabs["Utility"])
-        self.build_views(self.tabs["Views"])
-        self.build_game(self.tabs["Game"])
-        self.show_hitboxes()
+        self.build_menus(self.tabs["Menus"])
+        self.build_debug(self.tabs["Debug"])
         self.build_hotkeys(self.tabs["Hotkeys"])
+        self.build_settings(self.tabs["Settings"])
+        self.show_hitboxes()
         self.tab_buttons = {}
         for index, name in enumerate(TABS):
-            label = tk.Label(tab_bar, text=name, padx=14, pady=5, cursor="hand2", highlightthickness=1,
-                             highlightbackground="#5b574d", font=self.tab_font)
-            label.pack(side="left", padx=(0 if index == 0 else 3, 0))
-            label.bind("<Button-1>", lambda e, i=index: book.select(i))
-            label.bind("<Enter>", lambda e, n=name: self.paint_tabs(book, hover=n))
-            label.bind("<Leave>", lambda e: self.paint_tabs(book))
-            self.tab_buttons[name] = label
+            self.tab_buttons[name] = self.tab_button(
+                tab_bar, name, lambda i=index: book.select(i), lambda hover=None: self.paint_tabs(book, hover), COLOURS["bg"], 11, 5)
         book.bind("<<NotebookTabChanged>>", lambda e: self.paint_tabs(book))
         self.paint_tabs(book)
 
-        bottom = ttk.Frame(outer, style="Outer.TFrame")
-        bottom.grid(row=3, column=0, sticky="ew", pady=(6, 0))
-        self.hotkeys = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bottom, text="Hotkeys on", variable=self.hotkeys, style="Outer.TCheckbutton",
-                        command=lambda: self.send("hotkeys", self.hotkeys.get())).pack(side="left")
-        self.on_top = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bottom, text="Keep on top", variable=self.on_top, style="Outer.TCheckbutton",
-                        command=lambda: root.attributes("-topmost", self.on_top.get())).pack(side="left", padx=10)
-        self.test_builds = tk.BooleanVar(value=bool(self.settings.get("test_builds")))
-        self.test_check = ttk.Checkbutton(bottom, text="Get test builds", variable=self.test_builds,
-                                          style="Outer.TCheckbutton", command=self.test_builds_picked)
-        self.test_check.pack(side="left")
-        ttk.Button(bottom, text="Switch everything off",
-                   command=lambda: self.send("all_off", None)).pack(side="right")
-        self.message = tk.StringVar(value="")
-        ttk.Label(outer, textvariable=self.message, wraplength=420, justify="left",
+        self.message = tk.StringVar(value="")                # the bottom: what just happened
+        ttk.Label(outer, textvariable=self.message, wraplength=600, justify="left",
                   foreground="#8a8a8a", style="Outer.TLabel").grid(
-            row=4, column=0, sticky="w", pady=(6, 0))
-        self.build_updater(outer, 5)
+            row=4, column=0, sticky="w", pady=(8, 0))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.pos_seen = {}
         self.place_window(root, "main_position")
@@ -6531,20 +6528,50 @@ class Window:
             ttk.Button(parent, text=label, width=28, command=lambda a=action: self.send("action", (a,))).grid(
                 row=row, column=0, columnspan=3, sticky="w", pady=pady)
 
+    def box(self, parent, title, top=10):
+        """A framed group with a heading, as wide as its column, below what is already there."""
+        box = self.ttk.LabelFrame(parent, text=title, padding=6)
+        box.pack(fill="x", pady=(top if parent.pack_slaves() else 0, 0))
+        return box
+
+    def two_columns(self, frame):
+        """Two equal columns side by side."""
+        columns = []
+        for place in (0, 1):
+            frame.columnconfigure(place, weight=1, uniform="half")
+            columns.append(self.ttk.Frame(frame))
+            columns[-1].grid(row=0, column=place, sticky="new", padx=(10 * place, 0))
+        return columns
+
+    def ticks(self, parent, actions, columns=1, texts={}):
+        """Tick boxes, filled row by row."""
+        for index, action in enumerate(actions):
+            self.checks[action] = self.tk.BooleanVar(value=False)
+            self.ttk.Checkbutton(parent, text=texts.get(action, self.labels[action]), variable=self.checks[action],
+                                 command=lambda a=action: self.send("action", (a,))).grid(
+                row=index // columns, column=index % columns, sticky="w", padx=(0, 12))
+
+    def note(self, parent, text, wrap=600):
+        return self.ttk.Label(parent, text=text, foreground="#8a8a8a", wraplength=wrap, justify="left")
+
     def action_button(self, parent, action, width=8, text=None):
         text = text or {"tgt_kill": "Kill"}.get(action, self.labels[action])
         return self.ttk.Button(parent, text=text, width=width, command=lambda: self.send("action", (action,)))
 
     def build_hotkeys(self, frame):
         """Every action with its hotkey and a 'Set key' button: the one place where keys are chosen. One small tab
-        per page (KEY_PAGES), drawn like the main tabs (red when chosen)."""
+        per page (KEY_PAGES), drawn like the main tabs."""
         tk, ttk = self.tk, self.ttk
-        ttk.Label(frame, text="Click Set key, then press the key. Esc cancels, Delete removes it.",
-                  foreground="#8a8a8a").grid(row=0, column=0, columnspan=3, sticky="w")
+        top = ttk.Frame(frame)
+        top.grid(row=0, column=0, sticky="w")
+        self.hotkeys = tk.BooleanVar(value=True)
+        ttk.Checkbutton(top, text="Hotkeys enabled", variable=self.hotkeys,
+                        command=lambda: self.send("hotkeys", self.hotkeys.get())).pack(side="left", padx=(0, 16))
+        self.note(top, "Click Set key, then press the key. Esc cancels, Delete removes it.").pack(side="left")
         bar = ttk.Frame(frame)
-        bar.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        bar.grid(row=1, column=0, sticky="w", pady=(8, 0))
         stack = ttk.Frame(frame, padding=(0, 8, 0, 0))
-        stack.grid(row=2, column=0, columnspan=3, sticky="nsew")
+        stack.grid(row=2, column=0, sticky="nsew")
         groups = [g for g in KEY_PAGES if any(grp == g for _, _, grp, _ in ACTIONS)]
         self.key_pages, self.key_tab_buttons = {}, {}
         for group in groups:
@@ -6556,14 +6583,9 @@ class Window:
                 ttk.Button(page, text="Set key", width=8,
                            command=lambda a=action: self.send("capture", a)).grid(row=line, column=2, pady=1)
             self.key_pages[group] = page
-        for index, group in enumerate(groups):
-            label = tk.Label(bar, text=group, padx=10, pady=3, cursor="hand2", highlightthickness=1,
-                             highlightbackground=COLOURS["line"], font=self.tab_font)
-            label.pack(side="left", padx=(0 if index == 0 else 3, 0))
-            label.bind("<Button-1>", lambda e, g=group: self.show_key_page(g))
-            label.bind("<Enter>", lambda e, g=group: self.paint_key_tabs(hover=g))
-            label.bind("<Leave>", lambda e: self.paint_key_tabs())
-            self.key_tab_buttons[group] = label
+        for group in groups:
+            self.key_tab_buttons[group] = self.tab_button(
+                bar, group, lambda g=group: self.show_key_page(g), self.paint_key_tabs, COLOURS["card"], 9, 3)
         self.show_key_page(groups[0] if groups else None)
 
     def show_key_page(self, group):
@@ -6577,129 +6599,145 @@ class Window:
         self.paint_key_tabs()
 
     def paint_key_tabs(self, hover=None):
-        for group, label in self.key_tab_buttons.items():
-            if group == self.key_page:
-                label.configure(bg=COLOURS["red"], fg="#ffffff")
-            elif group == hover:
-                label.configure(bg=COLOURS["panel"], fg=COLOURS["text"])
-            else:
-                label.configure(bg=COLOURS["card"], fg=COLOURS["muted"])
+        self.paint_tab_row(self.key_tab_buttons, self.key_page, hover)
+
+    def tab_button(self, parent, text, click, paint, back, padx, pady):
+        """One tab: its name and a line under it, drawn by paint_tab_row. Gives back both."""
+        tk = self.tk
+        tab = tk.Frame(parent, bg=back, cursor="hand2")
+        tab.pack(side="left")
+        label = tk.Label(tab, text=text, padx=padx, pady=pady, bg=back, font=self.tab_font)
+        label.pack()
+        line = tk.Frame(tab, height=3, bg=back)
+        line.pack(fill="x", padx=max(0, padx - 4))
+        for part in (tab, label, line):
+            part.bind("<Button-1>", lambda e: click())
+        tab.bind("<Enter>", lambda e: paint(hover=text))
+        tab.bind("<Leave>", lambda e: paint())
+        return label, line
+
+    def paint_tab_row(self, tabs, chosen, hover=None):
+        """The chosen tab is bright, with a red line under it; the one pointed at is bright; the others are dim."""
+        for name, (label, line) in tabs.items():
+            label.configure(fg="#ffffff" if name == chosen else COLOURS["text"] if name == hover else COLOURS["muted"])
+            line.configure(bg=COLOURS["underline"] if name == chosen else label.cget("bg"))
+
+    def build_cheats(self, frame):
+        """What you tick and leave on."""
+        left, right = self.two_columns(frame)
+        self.ticks(self.box(left, "You"), ("no_death", "no_damage", "no_roll", "stamina", "mp", "inf_items", "no_wear", "poise"))
+        self.ticks(self.box(left, "Everyone (you and enemies)"), ("all_death", "all_damage"))
+        self.ticks(self.box(left, "Enemies"), ("ai_off", "one_hit"))
+        box = self.box(right, "Movement and speed")
+        self.action_row(box, 0, "noclip")
+        self.note(box, "Fly with the left stick, up and down with the right one.", 280).grid(row=1, column=0, sticky="w", pady=(0, 6))
+        for line, action in enumerate(("speed", "my_speed", "enemy_speed", "freeze"), 2):
+            self.action_row(box, line, action, pady=1)
+        self.ticks(self.box(right, "Status immunity"), ["no_" + name for name in AILMENTS],
+                   texts={"no_" + name: name.capitalize() for name in AILMENTS})
 
     def build_player(self, frame):
         tk, ttk = self.tk, self.ttk
-        row = ttk.Frame(frame)
-        row.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
-        ttk.Label(row, text="HP").pack(side="left")
+        page = ttk.Frame(frame)
+        page.grid(row=0, column=0, sticky="ew")
+        box = self.box(page, "Status")
+        ttk.Label(box, text="HP").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        row = ttk.Frame(box)
+        row.grid(row=0, column=1, sticky="w")
         self.my_hp = tk.StringVar(value="")
         self.hp_hold = self.hp_editing = 0
         self.hp_field = ttk.Spinbox(row, textvariable=self.my_hp, width=8, justify="right", from_=1, to=9999,
                                     command=self.set_my_hp)            # the arrows, like the stats
-        self.hp_field.pack(side="left", padx=(6, 4))
+        self.hp_field.pack(side="left", padx=(0, 4))
         self.hp_field.bind("<Return>", self.set_my_hp)
         self.hp_field.bind("<FocusOut>", self.set_my_hp)
         self.hp_field.bind("<Key>", lambda e: setattr(self, "hp_editing", 1))
         self.hp_max = tk.StringVar(value="")
         ttk.Label(row, textvariable=self.hp_max, width=7).pack(side="left")                              # "/ 659"
-        self.action_button(row, "hp_low").pack(side="left", padx=(8, 4))
-        self.action_button(row, "hp_full").pack(side="left")
-        line = 1
-        for action in ("no_damage", "no_death", "poise", "stamina", "mp", "inf_items", "no_wear", "no_roll", "one_hit"):
-            self.action_row(frame, line, action)
-            line += 1
-        row = ttk.Frame(frame)
-        row.grid(row=line, column=0, columnspan=3, sticky="w")
-        ttk.Label(row, text="Immune to").pack(side="left")
-        for name in AILMENTS:
-            action = "no_" + name
-            self.checks[action] = tk.BooleanVar(value=False)
-            ttk.Checkbutton(row, text=name, variable=self.checks[action],
-                            command=lambda a=action: self.send("action", (a,))).pack(side="left", padx=(8, 0))
-        row = ttk.Frame(frame)
-        row.grid(row=line + 1, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        for column, hand in enumerate(("right", "left")):
-            ttk.Label(row, text="%s hand" % hand.capitalize()).grid(row=0, column=3 * column, padx=(16 * column, 6))
-            for place, what in enumerate(("repair", "break")):
-                self.action_button(row, "%s_%s" % (what, hand), text=what.capitalize()).grid(
-                    row=0, column=3 * column + 1 + place, padx=(0, 4))
-        line += 2
-        for action in ("body_form", "save_pos", "load_pos"):
-            self.action_row(frame, line, action, pady={"body_form": (10, 0), "save_pos": (4, 0), "load_pos": (4, 0)}.get(action, 0))
-            line += 1
-        box = ttk.LabelFrame(frame, text="STATS", padding=6)
-        box.grid(row=line, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        self.action_button(row, "hp_full").pack(side="left", padx=(8, 4))
+        self.action_button(row, "hp_low").pack(side="left", padx=(0, 4))
+        self.action_button(row, "body_form", width=12).pack(side="left")
         self.stat_vars, self.stat_shown = {}, {}
         self.stats_sent = 0
+        ttk.Label(box, text="Souls").grid(row=1, column=0, sticky="w", padx=(0, 10), pady=(6, 0))
+        self.stat_vars["souls"], self.stat_shown["souls"] = tk.StringVar(value=""), ""
+        field = ttk.Entry(box, textvariable=self.stat_vars["souls"], width=12, justify="right")
+        field.grid(row=1, column=1, sticky="w", pady=(6, 0))
+        field.bind("<Return>", self.apply_stats)
+        field.bind("<FocusOut>", self.apply_stats)
+
+        box = self.box(page, "Stats")
+        self.level = tk.StringVar(value="Load a character to see its stats")
+        ttk.Label(box, textvariable=self.level).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
         for index, (key, label, _) in enumerate(STATS):
-            col = 0 if index < 4 else 2
-            ttk.Label(box, text=label).grid(row=index % 4, column=col, sticky="w", padx=(0, 6))
+            line, col = 1 + index % 4, 0 if index < 4 else 2
+            ttk.Label(box, text=label).grid(row=line, column=col, sticky="w", padx=(0, 10))
             self.stat_vars[key], self.stat_shown[key] = tk.StringVar(value=""), ""
             field = ttk.Spinbox(box, textvariable=self.stat_vars[key], width=8, justify="right",
                                 from_=1, to=99, command=self.apply_stats)    # the arrows
-            field.grid(row=index % 4, column=col + 1, sticky="w", pady=1, padx=(0, 16))
+            field.grid(row=line, column=col + 1, sticky="w", pady=1, padx=(0, 28))
             field.bind("<Return>", self.apply_stats)
             field.bind("<FocusOut>", self.apply_stats)
-        ttk.Label(box, text="Souls").grid(row=4, column=0, sticky="w", pady=(6, 0))
-        self.stat_vars["souls"], self.stat_shown["souls"] = tk.StringVar(value=""), ""
-        field = ttk.Entry(box, textvariable=self.stat_vars["souls"], width=12, justify="right")
-        field.grid(row=4, column=1, columnspan=2, sticky="w", pady=(6, 0))
-        field.bind("<Return>", self.apply_stats)
-        field.bind("<FocusOut>", self.apply_stats)
-        self.level = tk.StringVar(value="Load a character to see its stats")
-        ttk.Label(box, textvariable=self.level).grid(row=4, column=3, sticky="w", pady=(6, 0))
-        ttk.Label(frame, text="Changes are saved by the game: back up your save first.",
-                  foreground="#8a8a8a").grid(row=line + 1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+        box = self.box(page, "Equipment")
+        for line, hand in enumerate(("right", "left")):
+            ttk.Label(box, text="%s hand" % hand.capitalize()).grid(row=line, column=0, sticky="w", padx=(0, 12))
+            for place, what in enumerate(("repair", "break"), 1):
+                self.action_button(box, "%s_%s" % (what, hand), text=what.capitalize(), width=10).grid(
+                    row=line, column=place, padx=(0, 6), pady=1)
+        box = self.box(page, "Position")
+        for action in ("save_pos", "load_pos"):
+            self.action_button(box, action, width=16).pack(side="left", padx=(0, 6))
+        self.note(page, "Changes are saved by the game: back up your save first.").pack(anchor="w", pady=(6, 0))
 
     def build_enemies(self, frame):
         tk, ttk = self.tk, self.ttk
-        general = ttk.LabelFrame(frame, text="ENEMIES", padding=6)
-        general.grid(row=0, column=0, columnspan=3, sticky="ew")
-        for line, action in enumerate(("all_damage", "all_death", "ai_off")):
-            self.action_row(general, line, action)
-        box = ttk.LabelFrame(frame, text="LOCKED-ON TARGET", padding=6)
-        box.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(10, 0))
-        for col in range(3):
-            box.columnconfigure(col, weight=1)
-        self.action_row(box, 0, "tgt_freeze")
-        ttk.Button(box, text="Target window (on/off)", width=28, command=self.open_target).grid(
-            row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
-        hp = ttk.Frame(box)
-        hp.grid(row=2, column=0, columnspan=3, pady=(8, 0))                 # centred
-        ttk.Label(hp, text="HP").pack(side="left")
-        self.target_hp = tk.StringVar()
-        entry = ttk.Spinbox(hp, textvariable=self.target_hp, width=10, justify="right", from_=0, to=9999999,
-                            command=self.target_set_hp)                       # the arrows, like the stats
-        entry.pack(side="left", padx=(6, 4))
-        ttk.Button(hp, text="Set HP", width=8, command=self.target_set_hp).pack(side="left")
-        entry.bind("<Return>", lambda e: self.target_set_hp())
-        steps = ttk.Frame(box)
-        steps.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 0))
-        for text, percent in (("Full", 100), ("75%", 75), ("50%", 50), ("25%", 25)):
-            ttk.Button(steps, text=text, width=4,
-                       command=lambda p=percent: self.send("target_hp_pct", p)).pack(side="left", fill="x", expand=True, padx=(0, 4))
-        self.action_button(steps, "tgt_kill", width=4).pack(side="left", fill="x", expand=True)
+        page = ttk.Frame(frame)
+        page.grid(row=0, column=0, sticky="ew")
+        box = self.box(page, "Locked-on target")
+        box.columnconfigure(0, weight=1)
         self.main_text = tk.StringVar(value="Not locked on")
-        ttk.Label(box, textvariable=self.main_text).grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        fx = ttk.Frame(box)
-        fx.grid(row=5, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        top = ttk.Frame(box)
+        top.grid(row=0, column=0, sticky="ew")
+        ttk.Label(top, textvariable=self.main_text).pack(side="left", padx=(0, 16))
         self.main_fx = {}
         for name in dict.fromkeys(TARGET_STATUS.values()):
             shown = tk.StringVar(value="")
-            ttk.Label(fx, textvariable=shown, font=("Segoe UI", 10, "bold"), foreground=STATUS_COLOURS[name], width=10).pack(side="left")
+            ttk.Label(top, textvariable=shown, font=("Segoe UI", 10, "bold"), foreground=STATUS_COLOURS[name], width=10).pack(side="left")
             self.main_fx[name] = shown
         self.main_bars = {}
         for row, name in enumerate(TARGET_BARS):
             label = tk.StringVar(value=name)
-            ttk.Label(box, textvariable=label).grid(row=6 + 2 * row, column=0, columnspan=3, sticky="w", pady=(4, 0))
+            ttk.Label(box, textvariable=label).grid(row=1 + 2 * row, column=0, sticky="w", pady=(4, 0))
             if name == "Poise":         # text only
                 self.main_bars[name] = (label, None, None)
                 continue
             bar = tk.Canvas(box, width=BAR_WIDTH, height=12, bg="#2b2b2b", highlightthickness=0)
-            bar.grid(row=7 + 2 * row, column=0, columnspan=3, sticky="ew")          # stretches with the window
+            bar.grid(row=2 + 2 * row, column=0, sticky="ew")          # stretches with the window
             fill = bar.create_rectangle(0, 0, 0, 12, width=0, fill=BAR_COLOURS[name])
             self.main_bars[name] = (label, bar, fill)
         self.target_window = None
-        box = ttk.LabelFrame(frame, text="LOCKED-ON TARGET'S ATTACKS", padding=6)
-        box.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+
+        box = self.box(page, "Set its HP")
+        steps = ttk.Frame(box)
+        steps.pack(fill="x")
+        for text, percent in (("Full", 100), ("75%", 75), ("50%", 50), ("25%", 25)):
+            ttk.Button(steps, text=text, width=4,
+                       command=lambda p=percent: self.send("target_hp_pct", p)).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.action_button(steps, "tgt_kill", width=4).pack(side="left", fill="x", expand=True)
+        hp = ttk.Frame(box)
+        hp.pack(fill="x", pady=(6, 0))
+        self.target_hp = tk.StringVar()
+        entry = ttk.Spinbox(hp, textvariable=self.target_hp, width=10, justify="right", from_=0, to=9999999,
+                            command=self.target_set_hp)                       # the arrows, like the stats
+        entry.pack(side="left", padx=(0, 4))
+        ttk.Button(hp, text="Set HP", width=8, command=self.target_set_hp).pack(side="left")
+        entry.bind("<Return>", lambda e: self.target_set_hp())
+        self.checks["tgt_freeze"] = tk.BooleanVar(value=False)
+        ttk.Checkbutton(hp, text=self.labels["tgt_freeze"], variable=self.checks["tgt_freeze"],
+                        command=lambda: self.send("action", ("tgt_freeze",))).pack(side="right")
+
+        box = self.box(page, "Repeat attack")
         box.columnconfigure(1, weight=1)
         self.action_row(box, 0, "atk_repeat")
         self.action_button(box, "atk_pick", width=16).grid(row=0, column=2, sticky="e")
@@ -6709,8 +6747,11 @@ class Window:
         self.attack_list.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(6, 0), pady=(6, 0))
         self.attack_list.bind("<<ComboboxSelected>>", self.attack_picked)
         self.attack_text = tk.StringVar(value="")
-        ttk.Label(box, textvariable=self.attack_text, foreground="#8a8a8a", wraplength=430, justify="left").grid(
+        ttk.Label(box, textvariable=self.attack_text, foreground="#8a8a8a", wraplength=560, justify="left").grid(
             row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        box = self.box(page, "Target window")
+        ttk.Button(box, text="Show or hide", width=16, command=self.open_target).pack(side="left", padx=(0, 10))
+        self.note(box, "These bars in a small window that stays on top of the game.").pack(side="left")
 
     def attack_picked(self, event=None):
         self.send("attack", self.attack_ids[max(0, self.attack_list.current())])
@@ -6730,27 +6771,52 @@ class Window:
         if self.attack.get() != name:
             self.attack.set(name)
 
-    def build_travel(self, frame):
+    def build_warps(self, frame):
+        """Worlds on the left, their places on the right."""
         tk, ttk = self.tk, self.ttk
         engine = self.engine
         self.destination = tk.StringVar(value=engine.destination)
         self.shown_spots, self.shown_destination = engine.spots_changed, engine.destination
-        ttk.Label(frame, text="Warp to").grid(row=0, column=0, sticky="w")
-        self.places = PickList(tk, ttk, frame, self.destination, height=22, width=46,
+        self.warp_group = tk.StringVar(value=self.group_of(engine.destination))
+        lists = ttk.Frame(frame)
+        lists.grid(row=0, column=0, sticky="ew")
+        groups = PickList(tk, ttk, lists, self.warp_group, height=14, width=26, on_pick=self.show_places, scroll=False)
+        groups.frame.pack(side="left", padx=(0, 8))
+        groups.configure(values=[name for name, _ in WARP_GROUPS] + [OWN_SPOTS])
+        self.places = PickList(tk, ttk, lists, self.destination, height=14, width=40,
                                on_pick=lambda: self.send("destination", self.destination.get()))
-        self.places.frame.grid(row=1, column=0, columnspan=3, sticky="w")
-        self.places.configure(values=self.place_names())
-        self.action_row(frame, 2, "warp", pady=(6, 0))
-        ttk.Label(frame, text="Your own spots (a fog gate...): stand there, name it, save.").grid(
-            row=3, column=0, columnspan=3, sticky="w", pady=(10, 2))
+        self.places.frame.pack(side="left", fill="both", expand=True)
+        self.places.box.bind("<Double-Button-1>", self.place_double_clicked)
+        self.show_places()
+        row = ttk.Frame(frame)
+        row.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.action_button(row, "warp", width=12).pack(side="left", padx=(0, 8))
+        ttk.Label(row, text="to").pack(side="left", padx=(0, 4))
+        ttk.Label(row, textvariable=self.destination, foreground=COLOURS["gold"]).pack(side="left")
+        self.note(frame, "Or double-click a place. Boss and story progress stay as they are.").grid(
+            row=2, column=0, sticky="w", pady=(4, 0))
+        box = ttk.LabelFrame(frame, text=OWN_SPOTS, padding=6)
+        box.grid(row=3, column=0, sticky="ew", pady=(10, 0))
         self.spot_name = tk.StringVar(value="")
-        ttk.Entry(frame, textvariable=self.spot_name, width=34).grid(row=4, column=0, sticky="w")
-        ttk.Button(frame, text="Save spot", width=10,
-                   command=lambda: self.send("save_spot", self.spot_name.get())).grid(row=4, column=1)
-        ttk.Button(frame, text="Delete", width=8,
-                   command=lambda: self.send("delete_spot", self.destination.get())).grid(row=4, column=2)
-        ttk.Label(frame, text="Boss and story progress stay as they are.",
-                  foreground="#8a8a8a").grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Entry(box, textvariable=self.spot_name, width=34).grid(row=0, column=0, padx=(0, 6))
+        ttk.Button(box, text="Save here", width=10,
+                   command=lambda: self.send("save_spot", self.spot_name.get())).grid(row=0, column=1, padx=(0, 6))
+        ttk.Button(box, text="Delete", width=8,
+                   command=lambda: self.send("delete_spot", self.destination.get())).grid(row=0, column=2)
+        self.note(box, "Stand where you want to come back to, type a name and save. Delete removes the chosen spot.").grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+    def group_of(self, name):
+        """The line of the left list a place belongs to."""
+        return next((group for group, starts in WARP_GROUPS if name.startswith(starts)), OWN_SPOTS)
+
+    def show_places(self):
+        self.places.configure(values=[name for name in self.place_names() if self.group_of(name) == self.warp_group.get()])
+
+    def place_double_clicked(self, event=None):
+        if self.places.values:                      # an empty list has nothing under the mouse
+            self.send("destination", self.destination.get())
+            self.send("action", ("warp",))
 
     def build_items(self, frame):
         tk, ttk = self.tk, self.ttk
@@ -6758,10 +6824,12 @@ class Window:
         self.weapon = tk.StringVar(value=next(iter(self.catalogs["Weapon"])))
         self.infusion, self.upgrade = tk.StringVar(), tk.StringVar()
         self.amount, self.weapon_filter = tk.StringVar(value="1"), tk.StringVar(value="")
+        frame.columnconfigure(0, weight=0)
+        frame.columnconfigure(1, weight=1)
         left = ttk.Frame(frame)
         left.grid(row=0, column=0, sticky="nw", padx=(0, 10))
         right = ttk.Frame(frame)
-        right.grid(row=0, column=1, columnspan=2, sticky="nw")
+        right.grid(row=0, column=1, sticky="nw")
         top = ttk.Frame(left)
         top.pack(anchor="w")
         search = ttk.Entry(top, textvariable=self.weapon_filter, width=16)
@@ -6769,14 +6837,14 @@ class Window:
         search.bind("<KeyRelease>", self.weapon_filtered)
         ttk.Button(top, text="Clear", width=6, command=self.search_cleared).pack(side="left", padx=(4, 0))
         ttk.Label(left, text="Search everything", foreground="#8a8a8a").pack(anchor="w")
-        self.kinds = PickList(tk, ttk, left, self.kind, height=11, width=22, on_pick=self.kind_chosen, scroll=False)
+        self.kinds = PickList(tk, ttk, left, self.kind, height=16, width=22, on_pick=self.kind_chosen, scroll=False)
         self.kinds.frame.pack(anchor="w", pady=(6, 0))
         self.kinds.configure(values=[name for name, _ in KIND_NAMES])
-        self.weapon_box = PickList(tk, ttk, right, self.weapon, height=16, width=34, on_pick=self.weapon_chosen)
+        self.weapon_box = PickList(tk, ttk, right, self.weapon, height=21, width=40, on_pick=self.weapon_chosen)
         self.weapon_box.frame.pack(anchor="w")
         self.weapon_box.configure(values=list(self.catalogs["Weapon"]))
         low = ttk.Frame(frame)
-        low.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        low.grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Label(low, text="Infusion").grid(row=0, column=0, sticky="w")
         self.infusion_box = ttk.Combobox(low, textvariable=self.infusion, state="readonly", width=14)
         self.infusion_box.grid(row=0, column=1, sticky="w", padx=(4, 12))
@@ -6785,46 +6853,40 @@ class Window:
         self.upgrade_box = ttk.Combobox(low, textvariable=self.upgrade, state="readonly", width=5)
         self.upgrade_box.grid(row=0, column=3, sticky="w", padx=(4, 0))
         row = ttk.Frame(frame)
-        row.grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        row.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Label(row, text="Amount").pack(side="left")
         ttk.Spinbox(row, textvariable=self.amount, width=8, justify="right", from_=1, to=MAX_AMMO).pack(side="left", padx=(6, 12))
-        ttk.Button(row, text="Spawn", width=12, command=self.weapon_picked).pack(side="left")
+        ttk.Button(row, text="Give", width=12, command=self.weapon_picked).pack(side="left")
         ttk.Label(frame, text="Offline only. Back up your save first.",
-                  foreground="#8a8a8a").grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+                  foreground="#8a8a8a").grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.weapon_chosen()
 
-    def build_shops(self, frame):
+    def build_menus(self, frame):
         tk, ttk = self.tk, self.ttk
+        page = ttk.Frame(frame)
+        page.grid(row=0, column=0, sticky="ew")
         self.shop = tk.StringVar(value=self.engine.shop)
-        shops = ttk.LabelFrame(frame, text="SHOPS AND TEACHERS", padding=6)
-        shops.grid(row=0, column=0, columnspan=3, sticky="ew")
+        shops = self.box(page, "Shops and teachers")
         self.shop_box = PickList(tk, ttk, shops, self.shop, height=len(SHOPS), width=40, scroll=False,
                                  on_pick=lambda: self.send("shop", self.shop.get()))
-        self.shop_box.frame.grid(row=0, column=0, sticky="w")
+        self.shop_box.frame.pack(fill="x")
         self.shop_box.configure(values=[name for name, _, _ in SHOPS])
         self.shop_box.box.bind("<Double-Button-1>", lambda e: self.send("action", ("open_shop",)))
-        self.action_button(shops, "open_shop", width=24, text="Open").grid(row=1, column=0, sticky="w", pady=(6, 0))
-        for row, (title, actions) in enumerate((("STORAGE", ("take_items", "store_items")),
-                                                ("BLACKSMITH", ("repair_menu", "upgrade_boldwin", "upgrade_ed")),
-                                                ("LEVEL UP, SPELLS AND MIRACLES", ("level_up", "memorize_spells",
-                                                                                   "memorize_miracles"))), 1):
-            box = ttk.LabelFrame(frame, text=title, padding=6)
-            box.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        self.action_button(shops, "open_shop", width=17, text="Open").pack(anchor="w", pady=(6, 0))
+        for title, actions in (("Storage", ("take_items", "store_items")),
+                               ("Blacksmith", ("repair_menu", "upgrade_boldwin", "upgrade_ed")),
+                               ("Level up, spells and miracles", ("level_up", "memorize_spells", "memorize_miracles"))):
+            box = self.box(page, title)
             for action in actions:
                 self.action_button(box, action, width=17).pack(side="left", padx=(0, 6))
-        ttk.Label(frame, text="Opens the game's own menu, wherever you are. Close it with the controller, as usual.\n"
-                              "Everything a merchant ever sells is there from the start.",
-                  foreground="#8a8a8a", justify="left").grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.note(page, "Opens the game's own menu, wherever you are. Close it with the controller, as usual.\n"
+                        "Everything a merchant ever sells is there from the start.").pack(anchor="w", pady=(8, 0))
 
-    def build_utility(self, frame):
+    def build_world(self, frame):
         tk, ttk = self.tk, self.ttk
-        self.action_row(frame, 0, "noclip")
-        tk.Label(frame, text="Up and down with the right stick", bg="#2e2e2b", fg="#d9b26a", anchor="w", padx=8, pady=3).grid(
-            row=1, column=0, columnspan=3, sticky="ew", pady=(2, 6))
-        self.action_row(frame, 2, "phalanx_door", pady=(4, 0))
-        self.action_row(frame, 3, "idol_priest", pady=(4, 0))
-        box = ttk.LabelFrame(frame, text="WORLD TENDENCY", padding=6)
-        box.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        page = ttk.Frame(frame)
+        page.grid(row=0, column=0, sticky="ew")
+        box = self.box(page, "World tendency")
         self.world_vars, self.world_values, self.tendency_sent = {}, {}, 0
         for line, (key, name, _) in enumerate(WORLDS):
             ttk.Label(box, text="%s. %s" % (key, name)).grid(row=line, column=0, sticky="w", padx=(0, 20))
@@ -6834,48 +6896,47 @@ class Window:
             combo.grid(row=line, column=1, sticky="w", pady=1)
             combo.bind("<<ComboboxSelected>>", lambda event, k=key: self.tendency_picked(k))
             ttk.Label(box, textvariable=self.world_values[key], foreground="#8a8a8a", width=5).grid(row=line, column=2, sticky="e")
-        ttk.Label(frame, text="Set it in the Nexus: a world takes it when you next enter.",
-                  foreground="#8a8a8a").grid(row=6, column=0, columnspan=3, sticky="w", pady=(4, 0))
         both = ttk.Frame(box)                                   # on the right of the boxes, one above the other
         both.grid(row=0, column=3, rowspan=len(WORLDS), sticky="n", padx=(16, 0))
         self.action_button(both, "all_pbwt", width=16).pack()
         self.action_button(both, "all_pwwt", width=16).pack(pady=(4, 0))
+        self.note(box, "Set it in the Nexus: a world takes it when you next enter.").grid(
+            row=len(WORLDS), column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.build_new_game(self.box(page, "New game"))
+        box = self.box(page, "Shortcuts")
+        for action in ("phalanx_door", "idol_priest", "skip_tutorial"):
+            self.action_button(box, action, width=None).pack(side="left", padx=(0, 6))
 
-    def build_views(self, frame):
+    def build_debug(self, frame):
         """What the game mod can make the game show."""
         tk, ttk = self.tk, self.ttk
         self.views_text = tk.StringVar(value="")
-        self.views_note = ttk.Label(frame, textvariable=self.views_text, wraplength=480, justify="left")
-        self.views_note.grid(row=0, column=0, sticky="w")
-        for row, (title, ticks) in enumerate((
-                ("HITBOXES", (("hit_chars", "Characters"), ("hit_attacks", "Attacks"), ("view_hurt", "Hurtboxes"))),
-                ("WORLD AND ENEMIES", (("view_solid", "Map collision near you"), ("view_navmesh", "Navmesh near you"),
-                                       ("view_areas", "Event triggers near you"),
-                                       ("view_paths", "Enemy paths"), ("view_sight", "Enemy sight"),
-                                       ("view_sound", "Sound range"))),
-                ("HIDE", (("hide_map", "Map"), ("hide_objects", "Objects"), ("hide_chars", "Characters"),
-                          ("hide_effects", "Effects"))),
-                ("LOOK", (("hit_through", "Show through walls"), ("hit_filled", "Filled shapes"),
-                          ("view_3d", "3D sight and sound")))), 1):
-            box = ttk.LabelFrame(frame, text=title, padding=6)
-            box.grid(row=row, column=0, sticky="ew", pady=(10, 0))
-            box.columnconfigure(0, minsize=270)
-            for index, (action, text) in enumerate(ticks):
-                self.checks[action] = tk.BooleanVar(value=False)
-                ttk.Checkbutton(box, text=text, variable=self.checks[action],
-                                command=lambda a=action: self.send("action", (a,))).grid(
-                    row=index // 2, column=index % 2, sticky="w")
-        frame.columnconfigure(0, weight=1)
+        self.views_note = ttk.Label(frame, textvariable=self.views_text, wraplength=600, justify="left")
+        self.views_note.grid(row=0, column=0, sticky="w", pady=(0, 8))
+        page = ttk.Frame(frame)
+        page.grid(row=1, column=0, sticky="ew")
+        left, right = self.two_columns(page)
+        self.ticks(self.box(left, "Show"), ("hit_chars", "hit_attacks", "view_hurt", "view_solid", "view_navmesh",
+                                            "view_areas", "view_paths", "view_sight", "view_sound"))
+        self.ticks(self.box(right, "Hide"), ("hide_map", "hide_objects", "hide_chars", "hide_effects"),
+                   texts={"hide_map": "Map", "hide_objects": "Objects", "hide_chars": "Characters", "hide_effects": "Effects"})
+        self.ticks(self.box(right, "Options"), ("hit_through", "hit_filled", "view_3d"))
 
-    def build_mod(self, frame):
-        """The plugin's install button. More than one tab needs it: the views, and the enemies' attacks."""
+    def build_mod(self, setup):
+        """What the plugin does, and its install button. More than one tab needs it: the views, and the enemies' attacks."""
         tk, ttk = self.tk, self.ttk
-        setup = ttk.LabelFrame(frame, text="GAME MOD", padding=6)
-        setup.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        info = ttk.Frame(setup, padding=(10, 8), style="Info.TFrame")
+        info.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        setup.columnconfigure(1, weight=1)
+        for line, (what, text) in enumerate(MOD_INFO):
+            ttk.Label(info, text=what, foreground=COLOURS["gold"], style="Info.TLabel").grid(
+                row=line, column=0, sticky="nw", padx=(0, 12), pady=1)
+            ttk.Label(info, text=text, wraplength=480, justify="left", style="Info.TLabel").grid(
+                row=line, column=1, sticky="w", pady=1)
         self.hitbox_button = ttk.Button(setup, text="Install", width=12, command=self.hitbox_clicked)
-        self.hitbox_button.grid(row=0, column=0, sticky="nw", padx=(0, 10))
+        self.hitbox_button.grid(row=1, column=0, sticky="nw", padx=(0, 10))
         self.hitbox_text = tk.StringVar(value="")
-        ttk.Label(setup, textvariable=self.hitbox_text, wraplength=380, justify="left").grid(row=0, column=1, sticky="w")
+        ttk.Label(setup, textvariable=self.hitbox_text, wraplength=460, justify="left").grid(row=1, column=1, sticky="w")
         self.hitbox_state, self.hitbox_updated, self.hitbox_tick = None, False, 0
 
     def hitbox_plugin(self):
@@ -6898,8 +6959,7 @@ class Window:
                         raise
             text = {"unknown": "Start Soulbrandt once first: its folder was not found.",
                     "missing": "This copy of the app came without the game mod.",
-                    "absent": "Not installed. The Views tab and the enemy attacks need it. The game goes offline while it "
-                              "is on.",
+                    "absent": "Not installed. Close the game, then press Install.",
                     "old": "A new version is ready. It installs itself once the game is closed.",
                     "new": "%s Now start Soulbrandt, open Mods (F1), choose hitboxes.dll under Plugins, then I trust it "
                            "and Restart now." % ("Updated." if self.hitbox_updated else "Installed."),
@@ -6910,7 +6970,7 @@ class Window:
         self.hitbox_state = state
         self.hitbox_text.set(text)
         ready = state == "allowed"
-        self.views_text.set("" if ready else "These need the game mod: see the top of the Game tab.")
+        self.views_text.set("" if ready else "These need the game mod: see the Settings tab.")
         self.views_note.grid() if not ready else self.views_note.grid_remove()
         self.hitbox_button.configure(text="Remove" if state in ("old", "new", "allowed") else "Install",
                                      state="normal" if state in ("absent", "old", "new", "allowed") else "disabled")
@@ -6930,20 +6990,14 @@ class Window:
             self.message.set("Error: %s" % e)
         self.show_hitboxes()
 
-    def build_game(self, frame):
+    def build_new_game(self, box):
+        """What a new character starts with."""
         tk, ttk = self.tk, self.ttk
-        self.build_mod(frame)
-        frame.columnconfigure(0, weight=1)
-        rest = ttk.Frame(frame)
-        rest.grid(row=1, column=0, sticky="nsew")
-        frame = rest
         saved = self.settings.get("start_weapon") if isinstance(self.settings.get("start_weapon"), dict) else {}
         weapons = list(self.catalogs["Weapon"])
         self.sw_name = tk.StringVar(value=saved.get("name") if saved.get("name") in weapons else weapons[0])
         self.sw_infusion, self.sw_upgrade = tk.StringVar(value="None"), tk.StringVar(value="0")   # the start weapon is plain
         self.sw_filter = tk.StringVar(value="")
-        box = ttk.LabelFrame(frame, text="AT THE START OF A NEW GAME", padding=6)
-        box.grid(row=0, column=0, columnspan=3, sticky="ew")
         top = ttk.Frame(box)
         top.grid(row=0, column=0, sticky="w")
         ttk.Label(top, text="Search weapons:").pack(side="left")
@@ -6968,25 +7022,30 @@ class Window:
         self.start_text = tk.StringVar(value="")
         ttk.Label(box, textvariable=self.start_text, foreground="#8a8a8a").grid(row=5, column=0, sticky="w", pady=(4, 0))
         self.sw_weapon_chosen()
-        for line, action in enumerate(("speed", "speed_up", "speed_down", "freeze", "my_speed", "enemy_speed", "skip_tutorial", "to_title"), start=1):
-            self.action_row(frame, line, action, pady={"speed": (10, 0), "enemy_speed": (0, 6)}.get(action, 0))
+
+    def build_settings(self, frame):
+        tk, ttk = self.tk, self.ttk
+        page = ttk.Frame(frame)
+        page.grid(row=0, column=0, sticky="ew")
+        box = self.box(page, "Game")
         self.path = tk.StringVar(value=self.settings.get("game") or "Game program: not chosen yet")
-        ttk.Label(frame, textvariable=self.path, wraplength=380).grid(row=9, column=0, columnspan=3, sticky="w", pady=(10, 2))
-        ttk.Button(frame, text="Choose Soulbrandt.exe...", command=self.choose).grid(row=10, column=0, sticky="w")
+        ttk.Label(box, textvariable=self.path, wraplength=600).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        ttk.Button(box, text="Choose Soulbrandt.exe...", command=self.choose).grid(row=1, column=0, padx=(0, 6))
+        ttk.Button(box, text="Find game", command=lambda: self.send("find", None)).grid(row=1, column=1, padx=(0, 10))
+        self.note(box, "Find game looks again for a game that is running.").grid(row=1, column=2, sticky="w")
+        self.build_mod(self.box(page, "Game mod"))
+        box = self.box(page, "Updates")
+        self.test_builds = tk.BooleanVar(value=bool(self.settings.get("test_builds")))
+        self.test_check = ttk.Checkbutton(box, text="Get test builds", variable=self.test_builds, command=self.test_builds_picked)
+        self.test_check.pack(anchor="w")
+        self.note(box, "Check for updates, at the top right, then also offers the newest test build.").pack(anchor="w", pady=(2, 0))
 
     def paint_tabs(self, book, hover=None):
-        """The tab buttons: red when chosen, grey when pointed at, dark otherwise."""
         try:
             chosen = TABS[book.index("current")]
         except Exception:
             chosen = TABS[0]
-        for name, label in self.tab_buttons.items():
-            if name == chosen:
-                label.configure(bg="#9a2b2b", fg="#ffffff")
-            elif name == hover:
-                label.configure(bg=COLOURS["panel"], fg=COLOURS["text"])
-            else:
-                label.configure(bg=COLOURS["bg"], fg=COLOURS["muted"])
+        self.paint_tab_row(self.tab_buttons, chosen, hover)
 
     def style_title_bar(self, win, caption=BANNER_RED, text="#f0e6d2", border="#2b0a0a"):
         """The window's own title bar in red with cream lettering (Windows 11; Windows 10 only gets its dark mode).
@@ -7038,8 +7097,12 @@ class Window:
             style.configure("TLabel", background=CARD, foreground=TEXT)
             style.configure("Outer.TFrame", background=BG)
             style.configure("Outer.TLabel", background=BG, foreground=TEXT)
+            style.configure("Banner.TFrame", background=BANNER_RED)
+            style.configure("Banner.TLabel", background=BANNER_RED, foreground=TEXT)
+            style.configure("Info.TFrame", background=PANEL)
+            style.configure("Info.TLabel", background=PANEL, foreground=TEXT)
             style.configure("TLabelframe", background=CARD, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD)
-            style.configure("TLabelframe.Label", background=CARD, foreground=GOLD)
+            style.configure("TLabelframe.Label", background=CARD, foreground=GOLD, font=(face or "TkDefaultFont", 11, "bold"))
             style.configure("TNotebook", background=BG, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD,
                             borderwidth=1, tabmargins=(0, 0, 0, 0))
             style.configure("TButton", background=PANEL, foreground=TEXT, bordercolor=LINE, lightcolor=PANEL,
@@ -7189,7 +7252,7 @@ class Window:
             else:
                 path = self.choose()
         if not path:
-            return self.message.set("No game chosen. Use \"Choose Soulbrandt.exe...\" on the Game tab.")
+            return self.message.set("No game chosen. Use \"Choose Soulbrandt.exe...\" on the Settings tab.")
         self.show_hitboxes()                        # brings an older hitbox plugin up to date before the game loads it
         try:
             self.launch(path)
@@ -7505,10 +7568,12 @@ class Window:
                 save_settings(self.settings)
         if self.shown_spots != engine.spots_changed:
             self.shown_spots = engine.spots_changed
-            self.places.configure(values=self.place_names())
+            self.show_places()
         if self.shown_destination != engine.destination:     # not while your pick is still queued
             self.shown_destination = engine.destination
             self.destination.set(engine.destination)
+            self.warp_group.set(self.group_of(engine.destination))      # a spot just saved: show it
+            self.show_places()
         if self.settings.get("shop") != engine.shop:
             self.settings["shop"] = engine.shop
             save_settings(self.settings)
@@ -7535,17 +7600,12 @@ class Window:
 
     # ------------------------------------------------------------ updates
 
-    def build_updater(self, parent, row):
-        """The version, and a button that looks for a newer one on GitHub (only when pressed; nothing runs by itself)."""
-        tk, ttk = self.tk, self.ttk
-        bar = ttk.Frame(parent, style="Outer.TFrame")
-        bar.grid(row=row, column=0, sticky="ew", pady=(8, 0))
-        ttk.Label(bar, text="Version %s" % VERSION, foreground="#8f8878", style="Outer.TLabel").pack(side="left")
-        self.update_text = tk.StringVar(value="")
-        ttk.Label(bar, textvariable=self.update_text, foreground="#8f8878", wraplength=250,
-                  style="Outer.TLabel").pack(side="left", padx=10)
-        self.update_button = ttk.Button(bar, text="Check for updates", command=self.update_clicked)
+    def build_updater(self, bar):
+        """The version, and a button that looks for a newer one on GitHub (only when pressed; nothing runs by itself).
+        What it finds is said at the bottom of the window."""
+        self.update_button = self.ttk.Button(bar, text="Check for updates", command=self.update_clicked)
         self.update_button.pack(side="right")
+        self.ttk.Label(bar, text="v%s" % VERSION, style="Banner.TLabel").pack(side="right", padx=(10, 8))
         self.update_found, self.update_busy = None, False
         self.update_events = queue.Queue()
 
@@ -7555,7 +7615,7 @@ class Window:
         save_settings(self.settings)
         self.update_found = None
         self.update_button.configure(text="Check for updates")
-        self.update_text.set("")
+        self.message.set("")
 
     def update_clicked(self):
         if self.update_busy:
@@ -7567,13 +7627,13 @@ class Window:
         else:                                            # run from the .pyw: no exe to swap, so open the page instead
             import webbrowser
             webbrowser.open(self.update_found["page"])
-            self.update_text.set("Opened the download page.")
+            self.message.set("Opened the download page.")
 
     def update_job(self, kind, text):
         self.update_busy = True
         self.update_button.configure(state="disabled")
         self.test_check.configure(state="disabled")
-        self.update_text.set(text)
+        self.message.set(text)
         release, test_builds = self.update_found, self.test_builds.get()
 
         def work():
@@ -7600,16 +7660,16 @@ class Window:
         if kind == "found":
             if is_newer(value["version"], VERSION):
                 self.update_found = value
-                self.update_text.set("Version %s is available." % value["version"])
+                self.message.set("Version %s is available." % value["version"])
                 self.update_button.configure(text="Update to %s" % value["version"] if getattr(sys, "frozen", False)
                                              else "Open download page")
             else:
-                self.update_text.set("You have the latest version.")
+                self.message.set("You have the latest version.")
         elif kind == "restart":
-            self.update_text.set("Restarting...")
+            self.message.set("Restarting...")
             self.root.after(300, self.close)
         else:
-            self.update_text.set(value)
+            self.message.set(value)
 
     def close(self):
         if self.closing:
