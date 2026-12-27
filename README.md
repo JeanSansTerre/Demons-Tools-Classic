@@ -81,12 +81,11 @@ again, and uses it to draw other things players never see. It needs Soulbrandt 0
 | Navmesh near you | the floor that enemies can walk on, up to 12 m around you |
 | Event triggers near you | the zones that the game's events watch, up to 40 m away |
 | Enemy paths | the way an enemy has worked out |
-| Enemy sight | the ground where each enemy would see you, up to the first wall or obstacle, and the circle where it notices you from any side |
+| Enemy sight | where each enemy would see your feet, up to the first wall or obstacle: filled on the ground, with lines within 20 m for how far up and down it sees. The ball around it is where it notices you from any side |
 | Sound range | how far the noises heard by enemies carry, as a filled circle, while they last |
 | Hide map, objects, characters, effects | stops drawing them |
 | Filled hitboxes and navmesh | instead of lines only |
-| Seen through walls | nothing in front hides the shapes |
-| But not through characters | with the box above: bodies still hide the lines behind them (not for filled hitboxes) |
+| Show through walls | walls no longer hide the shapes; characters still hide the lines behind them, but not filled shapes |
 
 Soulbrandt keeps the game offline while a plugin is on.
 

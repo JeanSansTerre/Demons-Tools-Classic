@@ -4827,11 +4827,12 @@ def start_game(path, popen=subprocess.Popen, debug_menu=False):
 HITBOX_DLL = os.path.join(BUNDLE_DIR, "plugin", "hitboxes.dll")       # the one that comes with this version
 HITBOX_NATIVE = "plugins\\hitboxes\\hitboxes.dll"                     # where it goes in Soulbrandt's mods folder
 HITBOX_SHARED = "Local\\DemonsToolsClassicHitboxes"      # memory shared with the plugin (see plugin/hitboxes.c)
-HITBOX_FLAGS = {"hit_chars": 1, "hit_attacks": 2, "hit_filled": 4, "hit_through": 8,
+HITBOX_FLAGS = {"hit_chars": 1, "hit_attacks": 2, "hit_filled": 4,
+                "hit_through": 0x4008,      # through walls (8), but not through characters (0x4000)
                 "view_navmesh": 0x10, "view_paths": 0x20, "view_sight": 0x40, "view_sound": 0x80,
                 "hide_map": 0x100, "hide_objects": 0x200, "hide_chars": 0x400, "hide_effects": 0x800,
                 "view_areas": 0x1000,
-                "view_hurt": 0x2000, "hit_bodies": 0x4000}
+                "view_hurt": 0x2000}
 
 
 def soulbrandt_data_dir(game=None, env=os.environ):
@@ -5104,8 +5105,7 @@ ACTIONS = (
     ("hit_attacks", "Hitboxes: attacks", "Views", ""),
     ("view_hurt", "Hurtboxes", "Views", ""),
     ("hit_filled", "Filled hitboxes and navmesh", "Views", ""),
-    ("hit_through", "Views seen through walls", "Views", ""),
-    ("hit_bodies", "But not through characters", "Views", ""),
+    ("hit_through", "Show through walls", "Views", ""),
     ("view_navmesh", "Navmesh near you", "Views", ""),
     ("view_areas", "Event triggers near you", "Views", ""),
     ("view_paths", "Enemy paths", "Views", ""),
@@ -6364,8 +6364,7 @@ class Window:
                                        ("view_sound", "Sound range"))),
                 ("HIDE", (("hide_map", "Map"), ("hide_objects", "Objects"), ("hide_chars", "Characters"),
                           ("hide_effects", "Effects"))),
-                ("LOOK", (("hit_through", "Seen through walls"), ("hit_bodies", "But not through characters"),
-                          ("hit_filled", "Filled hitboxes and navmesh")))), 1):
+                ("LOOK", (("hit_through", "Show through walls"), ("hit_filled", "Filled hitboxes and navmesh")))), 1):
             box = ttk.LabelFrame(frame, text=title, padding=6)
             box.grid(row=row, column=0, sticky="ew", pady=(10, 0))
             box.columnconfigure(0, minsize=270)

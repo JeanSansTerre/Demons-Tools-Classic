@@ -13,7 +13,7 @@
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "15"
+#define HITBOX_VERSION "16"
 
 #include <math.h>
 #include <string.h>
@@ -304,7 +304,7 @@ static int room(uint32_t buffer, uint32_t need)
  * picture, and Soulbrandt stops the renderer for good when it waits too long for room there: too many shapes at once
  * froze the game. What is nearest to the player goes first, and the rest is left out. */
 #define FRAME_BYTES     (256 * 1024)
-#define HIDDEN_BYTES(n) ((n) + (n) / 4)   /* lines that characters hide are cut in more pieces */
+#define HIDDEN_BYTES(n) ((n) + (n) * 3 / 5)  /* lines that characters hide are cut in more pieces */
 #define ATTACK_LINES    (23 * 1024)   /* an attack's shape, measured: as lines, all of them, and filled */
 #define ATTACK_FILLED   (29 * 1024)
 
@@ -721,6 +721,7 @@ static const float s_view_alpha[VIEWS] = {0.80f, 0.25f, 0.80f, 0.80f, 0.80f, 0.1
 #define POINT_BYTES     (2 * (int)VERTEX_SIZE)
 #define SEGMENT_BYTES   24
 #define FILL_BYTES      32            /* a capsule's: its triangles share their corners */
+#define SECTOR_FILL_BYTES 48          /* a flat disc's: each has a corner of its own */
 #define NAV_FILL_BYTES  108           /* the navmesh's: they may not */
 
 #define CHR_PARTS       0x14u         /* in its physics -> +0x1C: the body parts, +8 where and +0xC how many */
@@ -836,7 +837,9 @@ static void add_sector(vec at, vec front, float half, float r, const float* reac
         if (i || !whole) add_line(was, p);
         if (i) {
             s_view++;
+            s_fill_bytes = SECTOR_FILL_BYTES;
             add_fill(at, was, p);
+            s_fill_bytes = FILL_BYTES;
             s_view--;
         }
         was = p;
@@ -1112,11 +1115,18 @@ static float seen_by(uint32_t player)
 #define RAY_FILTER      0x1Fu         /* what blocks sight, as in the game's check (0x6D0CF8) */
 #define RAYS_MS         1.0           /* the most for one frame */
 
+/* Above and below the ground's sector, the shape is a grid: SIGHT_ROWS heights, but the middle one is the sector itself,
+ * and SIGHT_COLUMNS from one side to the other. */
+#define SIGHT_ROWS      5
+#define SIGHT_COLUMNS   9
+#define SIGHT_WAYS      (SECTOR_STEPS + 1 + SIGHT_ROWS * SIGHT_COLUMNS)
+#define SIGHT_DETAIL    20.0f         /* enemies further from the player only have the sector: the grid takes many rays */
+
 typedef struct {
     uint32_t ai;
     unsigned last;                        /* the frame it was last drawn in */
-    int next, known;                      /* the step to look at next, and how many have been */
-    float reach[SECTOR_STEPS + 1];
+    int next, known;                      /* the way to look at next, and how many have been, one after the other */
+    float reach[SIGHT_WAYS];              /* the sector's steps, then the grid */
 } sight_t;
 
 static des_game_fn s_ray;
@@ -1124,6 +1134,7 @@ static sight_t s_sights[MAX_CHRS];
 static unsigned s_sight_frame, s_sight_count, s_sight_turns = 1;   /* the enemies drawn, and the frames for all of them */
 static unsigned s_rays, s_rays_hit;       /* for the log */
 static double s_rays_ms, s_rays_from;
+static double s_ray_ms, s_ray_ms_of;      /* the time of the last rays and how many they were, the older the less */
 
 static uint32_t ray_world(void)
 {
@@ -1156,6 +1167,42 @@ static float ray(des_plugin_ctx* ctx, uint32_t world, vec a, vec b)
     return part;
 }
 
+/* Notes the time of the rays sent since `from`, when there had been `before`. */
+static void count_rays(double from, unsigned before)
+{
+    const double ms = now_ms() - from;
+    s_rays_ms += ms, s_ray_ms += ms;
+    s_ray_ms_of += s_rays - before;
+}
+
+/* Once a frame. What rays cost, in the log, twenty times, half a minute apart. */
+static void report_rays(void)
+{
+    static double last;
+    static unsigned reports;
+    s_ray_ms *= 0.5, s_ray_ms_of *= 0.5;
+    if (!s_rays || reports >= 20 || now_ms() - last < 30000.0) return;
+    s_api->log("hitboxes", "rays: %u, %u hit something, %.4f ms each; world %08X", s_rays, s_rays_hit, s_rays_ms / s_rays,
+               ray_world());
+    last = now_ms();
+    reports++;
+    s_rays = s_rays_hit = 0;
+    s_rays_ms = 0.0;
+}
+
+/* What an enemy's row says about its sight, in the log, once for each of the first twenty rows. */
+static void report_sight(uint32_t params)
+{
+    static uint32_t seen[20];
+    static unsigned count;
+    for (unsigned i = 0; i < count; i++)
+        if (seen[i] == params) return;
+    if (count == sizeof seen / sizeof seen[0]) return;
+    seen[count++] = params;
+    s_api->log("hitboxes", "an enemy sees %g m far, %g degrees up and down, %g to each side; %g m all around",
+               rdf(params + 0x20), rdf(params + 0x24), rdf(params + 0x28), rdf(params + 0x38));
+}
+
 static sight_t* sight_of(uint32_t ai)
 {
     sight_t* oldest = &s_sights[0];
@@ -1171,14 +1218,38 @@ static sight_t* sight_of(uint32_t ai)
     return oldest;
 }
 
-/* Sends an enemy's rays, as many as there is time for. `target`: the top of the player's head, whose height and distance
- * decide what a low wall hides: exact where the player stands, and a good guess further away. */
-static void look_around(des_plugin_ctx* ctx, uint32_t world, sight_t* s, vec eye, vec front, float half, float r, vec target)
+/* Which way a point of the grid is, `up` radians being the highest. */
+static vec grid_way(vec front, float half, float up, int row, int column)
 {
+    const float a = up * ((float)row * 2.0f / (float)(SIGHT_ROWS - 1) - 1.0f);
+    const vec way = mul(sector_way(front, half, column * SECTOR_STEPS / (SIGHT_COLUMNS - 1)), cosf(a));
+    return (vec){way.x, sinf(a), way.z};
+}
+
+/* Sends an enemy's rays, as many as there is time for. `target`: the top of the player's head, whose height and distance
+ * decide what a low wall hides: exact where the player stands, and a good guess further away. `head`: the same height over
+ * the enemy's own feet, for the ways up and down. */
+static void look_around(des_plugin_ctx* ctx, uint32_t world, sight_t* s, vec eye, vec front, float half, float up, float r,
+                        vec target, vec head, int detail)
+{
+    const int ways = detail && up > 0.0f ? SIGHT_WAYS : SECTOR_STEPS + 1;
+    if (s->next >= ways) s->next = 0;
+    if (s->known > ways) s->known = ways;
     const vec flat = {target.x - eye.x, 0, target.z - eye.z};
     const float away = sqrtf(dot(flat, flat));
     const vec from = {eye.x, target.y, eye.z};
-    for (int i = 0; i <= SECTOR_STEPS && now_ms() - s_rays_from < RAYS_MS; i++) {
+    for (int i = 0; i < ways && now_ms() - s_rays_from < RAYS_MS; i++) {
+        const int grid = s->next - (SECTOR_STEPS + 1);
+        if (grid >= 0) {
+            const int row = grid / SIGHT_COLUMNS;
+            if (row != SIGHT_ROWS / 2) {
+                const vec way = grid_way(front, half, up, row, grid % SIGHT_COLUMNS);
+                s->reach[s->next] = r * ray(ctx, world, eye, add(head, mul(way, r)));
+            }
+            if (s->known <= s->next) s->known = s->next + 1;
+            s->next = (s->next + 1) % ways;
+            continue;
+        }
         const vec way = sector_way(front, half, s->next);
         const int two = away > 0.5f && away < r;
         float reach = two ? away * ray(ctx, world, eye, add(from, mul(way, away))) : r;
@@ -1187,21 +1258,52 @@ static void look_around(des_plugin_ctx* ctx, uint32_t world, sight_t* s, vec eye
             reach = two && further < away ? away : further;
         }
         s->reach[s->next] = reach;
-        s->next = (s->next + 1) % (SECTOR_STEPS + 1);
-        if (s->known <= SECTOR_STEPS) s->known++;
+        if (s->known <= s->next) s->known = s->next + 1;
+        s->next = (s->next + 1) % ways;
     }
 }
 
-/* Where the enemy would see the player, as the game checks it (0x6D0DE8): feet to feet, within an angle to each side,
- * up to the first wall, and all around, even through walls, when very near. It also has a limit up and down, which is not
- * shown. The game's own leftover drawing is only five lines from the feet, half of them under the floor. */
+/* The part of an enemy's sight above and below the ground: where the player's feet could be. */
+static void add_sight_grid(vec at, vec front, float half, float up, float r, const float* reach)
+{
+    vec p[SIGHT_ROWS][SIGHT_COLUMNS];
+    at.y += FLOOR_LIFT;
+    for (int row = 0; row < SIGHT_ROWS; row++)
+        for (int k = 0; k < SIGHT_COLUMNS; k++) {
+            const int way = row == SIGHT_ROWS / 2 ? k * SECTOR_STEPS / (SIGHT_COLUMNS - 1)
+                                                  : SECTOR_STEPS + 1 + row * SIGHT_COLUMNS + k;
+            p[row][k] = add(at, mul(grid_way(front, half, up, row, k), reach ? reach[way] : r));
+        }
+    /* Each edge from the enemy: along the top, down the side and back, then the same below. */
+    const int whole = half > PI - 0.01f;
+    for (int side = 0; side < 2 && !whole; side++) {
+        const int k = side ? SIGHT_COLUMNS - 1 : 0;
+        add_line(at, p[SIGHT_ROWS - 1][k]);
+        for (int row = SIGHT_ROWS - 1; row > 0; row--) add_line(p[row][k], p[row - 1][k]);
+        add_line(p[0][k], at);
+    }
+    for (int row = 0; row < SIGHT_ROWS; row++) {
+        if (row == SIGHT_ROWS / 2) continue;
+        for (int k = 1; k < SIGHT_COLUMNS; k++) add_line(p[row][k - 1], p[row][k]);
+    }
+    for (int k = 2; k < SIGHT_COLUMNS - 1; k += 2)
+        for (int row = 1; row < SIGHT_ROWS; row++) add_line(p[row - 1][k], p[row][k]);
+}
+
+/* Where the enemy would see the player, as the game checks it (0x6D0DE8): feet to feet, within an angle to each side and
+ * another up and down, as far as a ball around its feet or the first wall, and all around, even through walls, when very
+ * near. The game's own leftover drawing is only five lines from the feet, half of them under the floor. */
 static void add_sight(des_plugin_ctx* ctx, uint32_t ai, uint32_t movement, uint32_t body, uint32_t player, float scale)
 {
     const uint32_t params = rd(ai + AI_PARAMS);
     if (!readable(params, 0x3C) || !readable(movement, 0x7C)) return;
-    const float side = rdf(params + 0x28) * PI / 180.0f, sees = rdf(params + 0x20) * scale, touch = rdf(params + 0x38);
+    report_sight(params);
+    const float side = rdf(params + 0x28) * PI / 180.0f, up = rdf(params + 0x24) * PI / 180.0f;
+    const float sees = rdf(params + 0x20) * scale, touch = rdf(params + 0x38);
     const float radii = rdf(body + BODY_RADIUS) + rdf(player + BODY_RADIUS);
     const vec at = rdv(body + BODY_POSITION);
+    const vec apart = sub(rdv(player + BODY_POSITION), at);
+    const int detail = dot(apart, apart) < SIGHT_DETAIL * SIGHT_DETAIL;
     vec front = {-rdf(movement + 0x58), 0, -rdf(movement + 0x78)};
     const float length = sqrtf(dot(front, front));
     if (!(radii >= 0.0f && radii < 100.0f) || !(length > 0.01f)) return;
@@ -1211,19 +1313,25 @@ static void add_sight(des_plugin_ctx* ctx, uint32_t ai, uint32_t movement, uint3
         const uint32_t world = ray_world();
         sight_t* const s = world ? sight_of(ai) : 0;
         const vec eye = add(at, (vec){0, rdf(body + BODY_HEIGHT), 0});
-        const vec target = add(rdv(player + BODY_POSITION), (vec){0, rdf(player + BODY_HEIGHT), 0});
+        const vec tall = {0, rdf(player + BODY_HEIGHT), 0}, target = add(rdv(player + BODY_POSITION), tall);
+        const float height = up > 0.0f ? up < PI / 2.0f ? up : PI / 2.0f : 0.0f;   /* 0 too when it isn't a number */
         if (s && s_sight_count++ % s_sight_turns == s_sight_frame % s_sight_turns) {
             const double from = now_ms();
-            look_around(ctx, world, s, eye, front, side, r, target);
-            s_rays_ms += now_ms() - from;
+            const unsigned before = s_rays;
+            look_around(ctx, world, s, eye, front, side, height, r, target, add(at, tall), detail);
+            count_rays(from, before);
         }
-        for (int i = 0; s && i <= SECTOR_STEPS; i++)
+        for (int i = 0; s && i < SIGHT_WAYS; i++)
             if (s->reach[i] > r) s->reach[i] = r;
         if (!s || s->known > SECTOR_STEPS) add_sector(at, front, side, r, s ? s->reach : 0);
+        if (detail && height > 0.0f && (!s || s->known == SIGHT_WAYS))
+            add_sight_grid(at, front, side, height, r, s ? s->reach : 0);
     }
     if (touch > 0.0f && touch < 1000.0f) {
         const float r = touch + radii;
-        add_circle(add(at, (vec){0, FLOOR_LIFT, 0}), (vec){r, 0, 0}, (vec){0, 0, r});
+        const vec middle = add(at, (vec){0, FLOOR_LIFT, 0});
+        if (detail) add_sphere(middle, r);
+        else add_circle(middle, (vec){r, 0, 0}, (vec){0, 0, r});
     }
 }
 
@@ -1233,7 +1341,7 @@ static void find_enemies(des_plugin_ctx* ctx, vec player, int sight)
     const float scale = sight ? seen_by(you) : 1.0f;
     if (sight) {
         /* Two enemies a frame, or one when the rays turn out slow. */
-        const unsigned each = s_rays && s_rays_ms / s_rays * 2 * (SECTOR_STEPS + 1) > RAYS_MS / 2 ? 1 : 2;
+        const unsigned each = s_ray_ms_of > 0.0 && s_ray_ms / s_ray_ms_of * (SECTOR_STEPS + 1 + SIGHT_WAYS) > RAYS_MS / 2 ? 1 : 2;
         s_sight_turns = s_sight_count > each ? (s_sight_count + each - 1) / each : 1;
         s_sight_count = 0;
         s_sight_frame++;
@@ -1424,6 +1532,7 @@ static void find_hiders(des_plugin_ctx* ctx)
     const uint32_t world = s_eye_known ? ray_world() : 0;
     const vec eye = s_eye;
     const double from = now_ms();
+    const unsigned before = s_rays;
     const unsigned count = s_near_count < HIDERS ? s_near_count : HIDERS;
     unsigned n = 0;
     turn++;
@@ -1449,7 +1558,7 @@ static void find_hiders(des_plugin_ctx* ctx)
         }
         memcpy(h->seen, s_hider_seen[i].seen, BANDS);
     }
-    s_rays_ms += now_ms() - from;
+    count_rays(from, before);
     s_hiders[s_frame].count = n;
     s_hiders_ready = s_frame;
 }
@@ -1913,13 +2022,6 @@ static void report(double ms)
                s_most_lines[VIEW_SIGHT], s_most_lines[VIEW_SOUND]);
     s_api->log("hitboxes", "hurtboxes: %u drawn, %u of another shape (the last: %u); most points %u", s_parts, s_other_parts,
                s_other_kind, s_most_lines[VIEW_HURT]);
-    if (s_rays)
-        s_api->log("hitboxes", "rays: %u, %u hit something, %.4f ms each; world %08X", s_rays, s_rays_hit,
-                   s_rays_ms / s_rays, ray_world());
-    else if (s_wanted & (SHOW_SIGHT | BODIES_HIDE))
-        s_api->log("hitboxes", "rays: none sent; world %08X", ray_world());
-    s_rays = s_rays_hit = 0;
-    s_rays_ms = 0.0;
     if (s_cut) s_api->log("hitboxes", "too much for one frame: %u shapes left out", s_cut);
     s_cut = 0;
     s_carried = 0;
@@ -1977,6 +2079,7 @@ static void submit(des_plugin_ctx* ctx)
             if (body) draw_views(ctx, layer, buffer, body);
             show_layer(ctx, gfx, layer, camera);
             report(now_ms() - from);
+            report_rays();
         }
         forget_pages();
     }
