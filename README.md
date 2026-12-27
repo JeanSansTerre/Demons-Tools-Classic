@@ -44,7 +44,7 @@ set your own HP (and CRR / full HP buttons), body form, save and load position, 
 
 **Enemies**: no damage and no death for everyone, AI off. For the locked-on enemy: kill, freeze, set HP (full, 75,
 50, 25 %), and live bars for HP, bleed, poison and plague with status indicators (also in a small always-on-top
-Target window). With the plugin from the **Views** tab, also: repeat its last attack, or pick which attack it does (see
+Target window). With the game mod from the **Game** tab, also: repeat its last attack, or pick which attack it does (see
 below).
 
 **Travel**: warp to archstones, fog gates and your own saved spots.
@@ -76,16 +76,17 @@ White at the start. The start options begin unticked every time the app starts.
 The game still has the code its developers used to draw hitboxes. A small plugin (`plugin/hitboxes.c`) makes it run
 again, and uses it to draw other things players never see. It needs Soulbrandt 0.2.2 or newer, on Windows.
 
-1. On the **Views** tab, press **Install** while the game is closed.
+1. At the top of the **Game** tab, under **Game mod**, press **Install** while the game is closed.
 2. Start Soulbrandt, open **Mods** (F1), choose `hitboxes.dll` under **Plugins**, then **I trust it** and
    **Restart now**. Soulbrandt asks this for every plugin, and the app never answers for you.
-3. Tick what you want to see. Each box has its own hotkey on the **Hotkeys** tab. Nothing shows until you tick it, and
+3. On the **Views** tab, tick what you want to see. Each box has its own hotkey on the **Hotkeys** tab. Nothing shows until you tick it, and
    closing the app hides everything again.
 
 | Box | What it shows |
 |---|---|
 | Hitboxes: characters, attacks | the body the game uses for collisions (not the parts of it that can be hit), and each attack |
 | Hurtboxes | the parts of each body that attacks can hit, up to 20 m away |
+| Map collision near you | the walls, floors and objects that stop you, which can differ from what you see, up to 12 m around you; less far where there are many |
 | Navmesh near you | the floor that enemies can walk on, up to 12 m around you |
 | Event triggers near you | the zones that the game's events watch, up to 40 m away |
 | Enemy paths | the way an enemy has worked out |
@@ -93,7 +94,7 @@ again, and uses it to draw other things players never see. It needs Soulbrandt 0
 | Sound range | how far the noises heard by enemies carry, as a filled circle, while they last |
 | Hide map, objects, characters, effects | stops drawing them |
 | 3D sight and sound | enemy sight within 20 m, up and down too, and sounds as balls, instead of flat on the ground |
-| Filled hitboxes and navmesh | instead of lines only |
+| Filled shapes | hitboxes, map collision and navmesh: filled, instead of lines only |
 | Show through walls | walls no longer hide the shapes; characters still hide the lines behind them, but not filled shapes |
 
 ## Repeating an enemy's attack
@@ -166,7 +167,7 @@ downloads that exe.
 `1.0.1 test 12`. To try a branch before merging it, run the same workflow on that branch without **release** ticked.
 Pull requests only check that the exe builds.
 
-**The plugin for the hidden views:** `plugin/hitboxes.dll` is built from `plugin/hitboxes.c` and `plugin/attacks.h` and kept in the repository, because
+**The plugin for the hidden views:** `plugin/hitboxes.dll` is built from `plugin/hitboxes.c`, `plugin/collision.h` and `plugin/attacks.h` and kept in the repository, because
 players have to allow the file again each time it changes. After changing the source, build it again with MinGW-w64, in
 the `plugin` folder:
 

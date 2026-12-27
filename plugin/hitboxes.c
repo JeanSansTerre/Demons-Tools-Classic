@@ -9,13 +9,15 @@
  * The developers saw wireframes, made of lines, and Soulbrandt can't draw those. So each line is turned into a thin
  * strip of triangles, always facing the camera and as wide on the screen near as far.
  *
+ * The map's collision is in collision.h.
+ *
  * It also makes an enemy repeat an attack, or do the one the player picked: attacks.h.
  *
  * What to show is chosen in Demon's Tools Classic: the app and this plugin share a small piece of memory (SHARED_NAME).
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "21"
+#define HITBOX_VERSION "22"
 
 #include <math.h>
 #include <string.h>
@@ -162,11 +164,12 @@
 #define SHOW_HURTBOXES  0x2000u
 #define BODIES_HIDE     0x4000u       /* with SEE_THROUGH: lines show through walls, but not through characters */
 #define IN_3D           0x8000u       /* enemy sight and sounds: not only flat on the ground */
-#define ANY_VIEW        (SHOW_HURTBOXES | SHOW_NAVMESH | SHOW_PATHS | SHOW_SIGHT | SHOW_SOUND | SHOW_AREAS)
+#define SHOW_SOLID      0x10000u      /* the map's collision */
+#define ANY_VIEW        (SHOW_SOLID | SHOW_HURTBOXES | SHOW_NAVMESH | SHOW_PATHS | SHOW_SIGHT | SHOW_SOUND | SHOW_AREAS)
 
 static const des_plugin_api* s_api;
 static uint32_t s_wanted;
-static unsigned s_most_lines[14];          /* of each view, for the log */
+static unsigned s_most_lines[16];          /* of each view, for the log */
 static des_game_fn s_cameras, s_submit;   /* the hooked functions' own code */
 static des_game_fn s_draw_attack, s_draw_body, s_send_camera, s_cmd_begin, s_cmd_end;
 static uint32_t s_cams;                   /* this frame's cameras; 0 outside the world (menus, loading) */
@@ -711,16 +714,18 @@ static void draw_strips(des_plugin_ctx* ctx, uint32_t view, uint32_t vertices, u
 
 /* A view's fill comes right after its lines. */
 enum { VIEW_NAVMESH, VIEW_NAVMESH_FILL, VIEW_AREAS, VIEW_PATHS, VIEW_SIGHT, VIEW_SIGHT_FILL, VIEW_SIGHT_ROUND,
-       VIEW_SOUND, VIEW_SOUND_FILL, VIEW_SOUND_ROUND, VIEW_HURT, VIEW_HURT_FILL, VIEW_BODY, VIEW_BODY_FILL, VIEWS };
+       VIEW_SOUND, VIEW_SOUND_FILL, VIEW_SOUND_ROUND, VIEW_HURT, VIEW_HURT_FILL, VIEW_BODY, VIEW_BODY_FILL,
+       VIEW_SOLID, VIEW_SOLID_FILL, VIEWS };
 /* VIEW_BODY: the characters' own capsules. FILL: on the ground, for sight and sounds; ROUND: around the lines above and
  * below it, more transparent because one looks through several. */
 static const float s_view_rgb[VIEWS][3] = {
     {0.1f, 0.9f, 0.9f}, {0.1f, 0.6f, 0.9f}, {1.0f, 1.0f, 1.0f}, {0.3f, 1.0f, 0.2f},
     {1.0f, 0.3f, 0.9f}, {1.0f, 0.3f, 0.9f}, {1.0f, 0.3f, 0.9f}, {1.0f, 0.55f, 0.1f}, {1.0f, 0.55f, 0.1f}, {1.0f, 0.55f, 0.1f},
-    {0.1f, 0.1f, 0.9f}, {0.1f, 0.1f, 0.9f}, {1.0f, 0.85f, 0.15f}, {0.1f, 0.45f, 1.0f}};
+    {0.1f, 0.1f, 0.9f}, {0.1f, 0.1f, 0.9f}, {1.0f, 0.85f, 0.15f}, {0.1f, 0.45f, 1.0f},
+    {0.65f, 0.45f, 1.0f}, {0.55f, 0.35f, 1.0f}};
 /* How solid each is. Lines and fills must stay further apart than all the steps below together. */
 static const float s_view_alpha[VIEWS] = {0.80f, 0.25f, 0.80f, 0.80f, 0.80f, 0.12f, 0.08f, 0.80f, 0.16f, 0.10f,
-                                         0.80f, 0.20f, 0.80f, 0.30f};
+                                         0.80f, 0.20f, 0.80f, 0.30f, 0.80f, 0.22f};
 
 #define NAV_BYTES       (112 * 1024)  /* the navmesh's part of it: it comes closer rather than take more */
 #define POINT_BYTES     (2 * (int)VERTEX_SIZE)
@@ -756,6 +761,7 @@ typedef struct {
     fill_t fill[VIEW_FILLS];
 } view_t;
 
+_Static_assert(VIEWS <= sizeof s_most_lines / sizeof s_most_lines[0], "a view without its place in the log");
 static view_t s_views[FRAMES][VIEWS];
 static view_t* s_view;                    /* the one being filled */
 static unsigned s_frame;                  /* which of s_views this frame fills */
@@ -1751,6 +1757,8 @@ static uint32_t begin_views(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer
     return body;
 }
 
+#include "collision.h"
+
 static void draw_views(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer, uint32_t body)
 {
     const vec at = rdv(body + BODY_POSITION);
@@ -1771,6 +1779,8 @@ static void draw_views(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer, uin
     if (s_show_characters) find_characters(VIEW_BODY);
     s_view = &views[VIEW_HURT];
     if (s_wanted & SHOW_HURTBOXES) find_characters(VIEW_HURT);
+    s_view = &views[VIEW_SOLID];   /* takes what is left, and comes closer when that isn't much */
+    if (s_wanted & SHOW_SOLID) find_solid(ray_world(), at);
 
     for (unsigned v = 0; v < VIEWS; v++)
         if (!draw_carrier(ctx, layer, buffer, body, v)) break;
@@ -2114,6 +2124,7 @@ static void report(double ms)
                s_most_lines[VIEW_SIGHT], s_most_lines[VIEW_SOUND]);
     s_api->log("hitboxes", "hurtboxes: %u drawn, %u of another shape (the last: %u); most points %u", s_parts, s_other_parts,
                s_other_kind, s_most_lines[VIEW_HURT]);
+    report_solid(frames);
     if (s_cut) s_api->log("hitboxes", "too much for one frame: %u shapes left out", s_cut);
     s_cut = 0;
     s_carried = 0;

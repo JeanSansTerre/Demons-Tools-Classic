@@ -5148,7 +5148,7 @@ HITBOX_FLAGS = {"hit_chars": 1, "hit_attacks": 2, "hit_filled": 4,
                 "view_navmesh": 0x10, "view_paths": 0x20, "view_sight": 0x40, "view_sound": 0x80,
                 "hide_map": 0x100, "hide_objects": 0x200, "hide_chars": 0x400, "hide_effects": 0x800,
                 "view_areas": 0x1000,
-                "view_hurt": 0x2000, "view_3d": 0x8000}
+                "view_hurt": 0x2000, "view_3d": 0x8000, "view_solid": 0x10000}
 
 
 def soulbrandt_data_dir(game=None, env=os.environ):
@@ -5225,7 +5225,7 @@ class HitboxView:
         flags = self.flags() ^ HITBOX_FLAGS[action]
         struct.pack_into("<I", self.memory(), 0, flags)
         return "%s %s%s" % (label, "ON" if flags & HITBOX_FLAGS[action] else "OFF",
-                            "" if self.running() else " (once the plugin runs: see the Views tab)")
+                            "" if self.running() else " (once the game mod runs: see the Game tab)")
 
     def off(self):
         if self.flags():
@@ -5303,7 +5303,7 @@ class EnemyAttacks:
         self.write()
 
     def later(self):
-        return "" if self.told else " (once the plugin runs: see the Views tab)"
+        return "" if self.told else " (once the game mod runs: see the Game tab)"
 
     def toggle(self):
         self.ask(self.OFF if self.on() else self.LAST)
@@ -5312,7 +5312,7 @@ class EnemyAttacks:
     def pick_next(self):
         """It chooses again by itself, and the attack it does then is the one it repeats."""
         if self.told and self.told["works"] < 2:
-            return "Pick next attack: restart the game first, for the new version of the plugin"
+            return "Pick next attack: restart the game first, for the new version of the game mod"
         self.ask(self.NEXT)
         return "The next attack will be repeated%s" % self.later()
 
@@ -5326,7 +5326,7 @@ class EnemyAttacks:
         """The hotkey: the attack after the one it repeats now, and after the last its own choice again."""
         told = self.told
         if not told:
-            return "Enemy attack: the plugin isn't running (see the Views tab)"
+            return "Enemy attack: the game mod isn't running (see the Game tab)"
         if not told["attacks"]:
             return "Enemy attack: none seen yet"
         turn = [0] + list(told["attacks"])
@@ -5344,7 +5344,7 @@ class EnemyAttacks:
         """One line for the window."""
         told = self.told
         if told is None:
-            return "Needs the plugin from the Views tab, running in the game."
+            return "Needs the game mod from the Game tab, running in the game."
         attacks = told["attacks"]
         if not attacks:
             return "Lock on to an enemy and let it attack: its attacks are listed here."
@@ -5556,8 +5556,9 @@ ACTIONS = (
     ("hit_chars", "Hitboxes: characters", "Views", ""),
     ("hit_attacks", "Hitboxes: attacks", "Views", ""),
     ("view_hurt", "Hurtboxes", "Views", ""),
-    ("hit_filled", "Filled hitboxes and navmesh", "Views", ""),
+    ("hit_filled", "Filled shapes", "Views", ""),
     ("hit_through", "Show through walls", "Views", ""),
+    ("view_solid", "Map collision near you", "Views", ""),
     ("view_navmesh", "Navmesh near you", "Views", ""),
     ("view_areas", "Event triggers near you", "Views", ""),
     ("view_paths", "Enemy paths", "Views", ""),
@@ -6551,6 +6552,7 @@ class Window:
         self.build_utility(self.tabs["Utility"])
         self.build_views(self.tabs["Views"])
         self.build_game(self.tabs["Game"])
+        self.show_hitboxes()
         self.build_hotkeys(self.tabs["Hotkeys"])
         self.tab_buttons = {}
         for index, name in enumerate(TABS):
@@ -6942,22 +6944,20 @@ class Window:
         self.action_button(both, "all_pwwt", width=16).pack(pady=(4, 0))
 
     def build_views(self, frame):
-        """What the plugin can make the game show: its install button, then the tick boxes."""
+        """What the game mod can make the game show."""
         tk, ttk = self.tk, self.ttk
-        setup = ttk.LabelFrame(frame, text="THE GAME'S HIDDEN VIEWS", padding=6)
-        setup.grid(row=0, column=0, sticky="ew")
-        self.hitbox_button = ttk.Button(setup, text="Install", width=12, command=self.hitbox_clicked)
-        self.hitbox_button.grid(row=0, column=0, sticky="nw", padx=(0, 10))
-        self.hitbox_text = tk.StringVar(value="")
-        ttk.Label(setup, textvariable=self.hitbox_text, wraplength=380, justify="left").grid(row=0, column=1, sticky="w")
+        self.views_text = tk.StringVar(value="")
+        self.views_note = ttk.Label(frame, textvariable=self.views_text, wraplength=480, justify="left")
+        self.views_note.grid(row=0, column=0, sticky="w")
         for row, (title, ticks) in enumerate((
                 ("HITBOXES", (("hit_chars", "Characters"), ("hit_attacks", "Attacks"), ("view_hurt", "Hurtboxes"))),
-                ("WORLD AND ENEMIES", (("view_navmesh", "Navmesh near you"), ("view_areas", "Event triggers near you"),
+                ("WORLD AND ENEMIES", (("view_solid", "Map collision near you"), ("view_navmesh", "Navmesh near you"),
+                                       ("view_areas", "Event triggers near you"),
                                        ("view_paths", "Enemy paths"), ("view_sight", "Enemy sight"),
                                        ("view_sound", "Sound range"))),
                 ("HIDE", (("hide_map", "Map"), ("hide_objects", "Objects"), ("hide_chars", "Characters"),
                           ("hide_effects", "Effects"))),
-                ("LOOK", (("hit_through", "Show through walls"), ("hit_filled", "Filled hitboxes and navmesh"),
+                ("LOOK", (("hit_through", "Show through walls"), ("hit_filled", "Filled shapes"),
                           ("view_3d", "3D sight and sound")))), 1):
             box = ttk.LabelFrame(frame, text=title, padding=6)
             box.grid(row=row, column=0, sticky="ew", pady=(10, 0))
@@ -6968,8 +6968,17 @@ class Window:
                                 command=lambda a=action: self.send("action", (a,))).grid(
                     row=index // 2, column=index % 2, sticky="w")
         frame.columnconfigure(0, weight=1)
+
+    def build_mod(self, frame):
+        """The plugin's install button. More than one tab needs it: the views, and the enemies' attacks."""
+        tk, ttk = self.tk, self.ttk
+        setup = ttk.LabelFrame(frame, text="GAME MOD", padding=6)
+        setup.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        self.hitbox_button = ttk.Button(setup, text="Install", width=12, command=self.hitbox_clicked)
+        self.hitbox_button.grid(row=0, column=0, sticky="nw", padx=(0, 10))
+        self.hitbox_text = tk.StringVar(value="")
+        ttk.Label(setup, textvariable=self.hitbox_text, wraplength=380, justify="left").grid(row=0, column=1, sticky="w")
         self.hitbox_state, self.hitbox_updated, self.hitbox_tick = None, False, 0
-        self.show_hitboxes()
 
     def hitbox_plugin(self):
         folder = soulbrandt_data_dir(self.settings.get("game"))
@@ -6990,8 +6999,9 @@ class Window:
                     if str(e) != plugin.LOCKED:
                         raise
             text = {"unknown": "Start Soulbrandt once first: its folder was not found.",
-                    "missing": "This copy of the app came without the plugin.",
-                    "absent": "Not installed. The game goes offline while it is on.",
+                    "missing": "This copy of the app came without the game mod.",
+                    "absent": "Not installed. The Views tab and the enemy attacks need it. The game goes offline while it "
+                              "is on.",
                     "old": "A new version is ready. It installs itself once the game is closed.",
                     "new": "%s Now start Soulbrandt, open Mods (F1), choose hitboxes.dll under Plugins, then I trust it "
                            "and Restart now." % ("Updated." if self.hitbox_updated else "Installed."),
@@ -7001,6 +7011,9 @@ class Window:
             state, text = "error", str(e)
         self.hitbox_state = state
         self.hitbox_text.set(text)
+        ready = state == "allowed"
+        self.views_text.set("" if ready else "These need the game mod: see the top of the Game tab.")
+        self.views_note.grid() if not ready else self.views_note.grid_remove()
         self.hitbox_button.configure(text="Remove" if state in ("old", "new", "allowed") else "Install",
                                      state="normal" if state in ("absent", "old", "new", "allowed") else "disabled")
 
@@ -7009,11 +7022,11 @@ class Window:
             plugin = self.hitbox_plugin()
             if self.hitbox_state == "absent":
                 moved = plugin.install()
-                self.message.set("Hidden views installed. Allow it in Soulbrandt's Mods window (F1).%s" % (
-                    " Your mods stay on; to turn one on or off there, remove the hidden views first." if moved else ""))
+                self.message.set("Game mod installed. Allow it in Soulbrandt's Mods window (F1).%s" % (
+                    " Your mods stay on; to turn one on or off there, remove the game mod first." if moved else ""))
             else:
                 plugin.remove()
-                self.message.set("Hidden views removed.")
+                self.message.set("Game mod removed.")
             self.hitbox_updated = False
         except (CheatError, OSError) as e:
             self.message.set("Error: %s" % e)
@@ -7021,6 +7034,11 @@ class Window:
 
     def build_game(self, frame):
         tk, ttk = self.tk, self.ttk
+        self.build_mod(frame)
+        frame.columnconfigure(0, weight=1)
+        rest = ttk.Frame(frame)
+        rest.grid(row=1, column=0, sticky="nsew")
+        frame = rest
         saved = self.settings.get("start_weapon") if isinstance(self.settings.get("start_weapon"), dict) else {}
         weapons = list(self.catalogs["Weapon"])
         self.sw_name = tk.StringVar(value=saved.get("name") if saved.get("name") in weapons else weapons[0])
