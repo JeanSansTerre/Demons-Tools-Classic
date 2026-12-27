@@ -54,12 +54,10 @@ materials; learn spells and miracles. Search across all categories.
 
 **Shops**: open any merchant's shop (with everything they ever sell), learn spells and miracles, take items out of
 storage or put them in, repair, upgrade weapons with Boldwin or Ed, level up, and memorize spells and miracles, from
-anywhere. These are the game's own menus:
-you pay as usual, and close them with the controller.
+anywhere. These are the game's own menus: you pay as usual, and close them with the controller.
 
-**Utility**: no clip (fly with the controller: left stick moves, right stick up and down), spell and miracle
-memorization without the Nexus trainer, open the Phalanx door, kill the Fool's Idol dregling, world tendency per
-archstone (and all Pure Black / Pure White).
+**Utility**: no clip (fly with the controller: left stick moves, right stick up and down), open the Phalanx door,
+kill the Fool's Idol dregling, world tendency per archstone (and all Pure Black / Pure White).
 
 **Views**: hitboxes, navmesh, event triggers and more, drawn in the game: see below.
 
@@ -124,18 +122,14 @@ The app adds the plugin to Soulbrandt's mod profile (`mods\soulbrandt.me3`) and 
 had no profile, it makes one with the mods you have on: Soulbrandt's Mods window then shows them but can't change them
 until you press **Remove**.
 
-## Pictures and icon
+## Icon
 
-The `images` folder holds three small pictures (`ball_red.png`, `ball_blue.png`, `ball_empty.png`) used for the slot
-circles in the Spell Memorization window, and `Demons_Tools_Classic.ico` is the window icon. The exe has them packed
-inside. They are
-fan-made, AI-assisted pictures; the slot circles echo the Demon's Souls magic menu and the icon loosely resembles the
-Nexial Binding. They are **not** under the MIT license and are not original game assets. Demon's Souls and its artwork
-belong to their respective owners, and this project is not affiliated with or endorsed by them. If a rights holder asks
-for any of these to be removed, they will be removed.
+`Demons_Tools_Classic.ico` is the window icon, packed inside the exe. It is a fan-made, AI-assisted picture that loosely
+resembles the Nexial Binding. It is **not** under the MIT license and is not an original game asset. Demon's Souls and
+its artwork belong to their respective owners, and this project is not affiliated with or endorsed by them. If a rights
+holder asks for it to be removed, it will be removed.
 
-To use your own, put files with the same names next to the exe (the pictures can also go in an `images` folder there):
-transparent PNGs of any square size, and any .ico. Run from source without them, the program draws plain circles.
+To use your own, put an .ico file with the same name next to the exe.
 
 ## Limits
 
@@ -147,7 +141,7 @@ transparent PNGs of any square size, and any .ico. Run from source without them,
 ## Credits and notes
 
 - Item and weapon id lists come from the community RPCS3 / Soulbrandt cheat tables (FearLess Cheat Engine),
-  spell slot costs and stat thresholds from the Demon's Souls wiki.
+  spell slot thresholds from the Demon's Souls wiki.
 - Inspired by SilkySouls and SilkySouls2 by borgCode. The debug-menu research owes a lot to gibbed's
   DemonsSoulsDebug.
 - Not affiliated with FromSoftware, Sony, Bluepoint or the Soulbrandt authors. Demon's Souls is a trademark of its owners.

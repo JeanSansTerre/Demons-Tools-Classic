@@ -4436,9 +4436,6 @@ TARGET_STATUS = {1007: "Poisoned", 1009: "Plagued", 3020: "Poisoned", 6135: "Pla
 STATUS_COLOURS = {"Poisoned": "#3cb043", "Plagued": "#a455d6", "Bleeding": "#b03030"}
 BAR_WIDTH = 200
 BAR_COLOURS = {"HP": "#ff2d2d", "Bleed": "#8e2a2a", "Poison": "#3cb043", "Plague": "#a455d6", "Poise": "#d9a520"}
-BALL = 24
-BALL_FILES = {"spell": "ball_red.png", "miracle": "ball_blue.png", "empty": "ball_empty.png"}      # next to the program (or in a folder called images)
-BALL_COLOURS = {"spell": "#d03030", "miracle": "#3a78e0"}
 TARGET_BARS = ("HP", "Poise", "Bleed", "Poison", "Plague")
 
 
@@ -4707,7 +4704,7 @@ def spell_list(mem):
 
 
 def learn_spell(mem, require_offline, spell_id):
-    """Learn a spell or miracle: status 2 (learned). Memorize it with Sage Freke, Yuria or Saint Urbain."""
+    """Learn a spell or miracle: status 2 (learned). Memorize it on the Shops tab."""
     require_offline()
     if not in_level(mem):
         raise CheatError("only in the game")
@@ -4733,114 +4730,7 @@ def learn_spell(mem, require_offline, spell_id):
     return "Learned"
 
 
-# Memorized spells and miracles (found 2026-12-04 by comparing snapshots around memorizing, un-memorizing and
-# casting-menu changes). In the saved character (person), for spells at +0x244 and for miracles at +0x270:
-#   +0 slots the character has, +8 how many are memorized, +12 slots used, +16 seven ids (-1 = empty).
-# The spell is also marked in the learned list: status 3 = memorized, 2 = learned. The spell or miracle in use
-# is person+0x29C, copied in the live character at +0x2F8 and +0x67C.
-MAGIC_BLOCKS = {"spell": 0x244, "miracle": 0x270}
-MAGIC_ENTRIES = 7
-SELECTED_AT, LIVE_SELECTED_AT = 0x29C, (0x2F8, 0x67C)
 EMPTY = 0xFFFFFFFF
-# slots each one takes (wiki; Soul Ray 1, Soul Arrow 1, Homing Soul Arrow 2 and Heal 1 were seen in game)
-MAGIC_COST = {1000: 1, 1001: 1, 1002: 1, 1003: 1, 1004: 3, 1005: 3, 1006: 1, 1007: 1, 1008: 2, 1009: 2, 1010: 1,
-              1011: 2, 1012: 1, 1013: 1, 1014: 2, 1015: 1, 1016: 2, 1017: 1, 1018: 3, 1019: 1, 1020: 2, 1021: 3,
-              2000: 2, 2001: 2, 2002: 2, 2003: 2, 2004: 1, 2005: 1, 2006: 1, 2007: 1, 2008: 1, 2009: 2, 2010: 1,
-              2011: 1}
-MAGIC_NAMES = dict(SPELL_LIST + MIRACLE_LIST)
-
-
-def magic_kind(spell_id):
-    return "spell" if spell_id < 2000 else "miracle"
-
-
-def magic_person(mem):
-    person = mem.words(mem.words(GAME_DATA, 1)[0] + PERSON, 1)[0]
-    if not pointer_ok(person):
-        raise CheatError("your character's data was not found")
-    return person
-
-
-def magic_block(mem, person, kind):
-    """(slots, count, used, [ids in the order they are kept, empty places left out]); refuses a block that does not
-    look like the one found, so that nothing is written into something else."""
-    base = person + MAGIC_BLOCKS[kind]
-    words = mem.words(base, 4 + MAGIC_ENTRIES)
-    slots, count, used, ids = words[0], words[2], words[3], words[4:]
-    ids = [i for i in ids if i != EMPTY]
-    if slots > MAGIC_ENTRIES or count != len(ids) or used > 3 * MAGIC_ENTRIES \
-            or any(not spell_ids_ok(i) or magic_kind(i) != kind for i in ids):
-        raise CheatError("the memorized %ss do not look as expected (slots %d, count %d, used %d, ids %s): nothing written"
-                         % (kind, slots, count, used, ids))
-    return slots, count, used, ids
-
-
-def magic_state(mem):
-    """What the character can memorize and what is memorized now:
-    {"spell"/"miracle": {"slots": n, "used": n, "list": [(id, name, cost, memorized)]}} (the learned ones only)."""
-    if not in_level(mem):
-        raise CheatError("only in the game")
-    person = magic_person(mem)
-    _, records = spell_list(mem)
-    state = {}
-    for kind in MAGIC_BLOCKS:
-        slots, count, used, ids = magic_block(mem, person, kind)
-        learned = sorted((r[1] for r in records if r[0] >= 2 and magic_kind(r[1]) == kind))
-        state[kind] = {"slots": slots, "used": used,
-                       "list": [(i, MAGIC_NAMES.get(i, str(i)), MAGIC_COST.get(i, 1), i in ids) for i in learned]}
-    state["selected"] = mem.words(person + SELECTED_AT, 1)[0]
-    return state
-
-
-def set_memorized(mem, require_offline, spell_id, on):
-    """Memorize or forget a learned spell or miracle the way the trainers do: the spell list status (3 / 2), the
-    memorized ids, how many there are and how many slots are used. The spell in use is moved if it was forgotten."""
-    require_offline()
-    if not in_level(mem):
-        raise CheatError("only in the game")
-    if not spell_ids_ok(spell_id):
-        raise CheatError("not a spell or miracle id")
-    kind, name = magic_kind(spell_id), MAGIC_NAMES.get(spell_id, str(spell_id))
-    person = magic_person(mem)
-    at, records = spell_list(mem)
-    index = next((i for i, r in enumerate(records) if r[1] == spell_id and r[0] >= 2), None)
-    if index is None:
-        raise CheatError("you have not learned %s yet (Items tab, Spell / Miracle)" % name)
-    slots, count, used, ids = magic_block(mem, person, kind)
-    cost = MAGIC_COST.get(spell_id, 1)
-    if on:
-        if spell_id in ids:
-            return "%s is already memorized" % name
-        if used + cost > slots:
-            raise CheatError("not enough %s slots for %s: it takes %d, %d free" % (kind, name, cost, max(0, slots - used)))
-        ids = [spell_id] + ids          # the game puts a new one first
-        used += cost
-    else:
-        if spell_id not in ids:
-            return "%s is not memorized" % name
-        ids = [i for i in ids if i != spell_id]
-        used = max(0, used - cost)
-    base = person + MAGIC_BLOCKS[kind]
-    for n in range(MAGIC_ENTRIES):
-        mem.poke(base + 16 + 4 * n, ids[n] if n < len(ids) else EMPTY)
-    mem.poke(base + 8, len(ids))
-    mem.poke(base + 12, used)
-    mem.poke(at + 4 + 16 * index, 3 if on else 2)
-    selected = mem.words(person + SELECTED_AT, 1)[0]
-    if not on and selected == spell_id:
-        others = ids or [i for k in MAGIC_BLOCKS for i in magic_block(mem, person, k)[3]]
-        selected = others[0] if others else EMPTY
-        mem.poke(person + SELECTED_AT, selected)
-        try:
-            player = characters(mem)[0]
-            for place in LIVE_SELECTED_AT:
-                if mem.words(player + place, 1)[0] == spell_id:
-                    mem.poke(player + place, selected)
-        except (CheatError, OSError):
-            pass
-    log("memorize %s (%d): %s, %s now %s, slots used %d of %d, in use %s"
-        % (name, spell_id, "on" if on else "off", kind, ids, used, slots, selected if selected != EMPTY else "none"))
-    return "%s %s (%d of %d %s slots used)" % (name, "memorized" if on else "forgotten", used, slots, kind)
 
 
 def add_one(mem, item_id, quantity, kind=KIND_WEAPON):
@@ -5732,7 +5622,6 @@ class Engine:
         watching = getattr(self, "target_watch", False)      # the target window stays open
         self.target_info, self.target_watch, self.next_target, self.next_look = None, watching, 0.0, 0.0
         self.hp_now, self.next_hp = None, 0.0
-        self.magic_info, self.magic_done = None, 0
         self.seen_effects = set()
         chosen = self.speed.chosen if hasattr(self, "speed") else saved_speed()
         self.speed = Speed(self.mem, chosen)
@@ -6017,10 +5906,6 @@ class Engine:
                 self.my_hp(argument)
             elif command == "noclip_speed":
                 self.say(self.noclip.set_speed(argument))
-            elif command == "magic_read":
-                self.read_magic()
-            elif command == "memorize":
-                self.memorize(*argument)
             elif command == "target_hp":
                 self.target_hp(argument)
             elif command == "target_hp_pct":
@@ -6186,23 +6071,6 @@ class Engine:
             self.say(set_hp_value(self.mem, self.require_offline, value))
         except (CheatError, OSError, ValueError) as e:
             self.say("Error: %s" % e)
-
-    def read_magic(self):
-        try:
-            info = magic_state(self.mem)
-        except (CheatError, OSError) as e:
-            info = {"error": str(e)}
-        if info != self.magic_info:             # the window only redraws when something changed
-            self.magic_info = info
-            self.magic_done += 1
-
-    def memorize(self, spell_id, on):
-        try:
-            self.say(set_memorized(self.mem, self.require_offline, spell_id, on))
-        except (CheatError, OSError) as e:
-            log("memorize %s: %s" % (spell_id, e))
-            self.say("Error: %s" % e)
-        self.read_magic()
 
     def learn_spell(self, spell_id):
         try:
@@ -6946,11 +6814,8 @@ class Window:
         self.action_row(frame, 0, "noclip")
         tk.Label(frame, text="Up and down with the right stick", bg="#2e2e2b", fg="#d9b26a", anchor="w", padx=8, pady=3).grid(
             row=1, column=0, columnspan=3, sticky="ew", pady=(2, 6))
-        ttk.Button(frame, text="Spell Memorization", width=28, command=self.open_magic).grid(
-            row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        self.magic_window, self.shown_magic, self.magic_tick = None, 0, 0
-        self.action_row(frame, 3, "phalanx_door", pady=(4, 0))
-        self.action_row(frame, 4, "idol_priest", pady=(4, 0))
+        self.action_row(frame, 2, "phalanx_door", pady=(4, 0))
+        self.action_row(frame, 3, "idol_priest", pady=(4, 0))
         box = ttk.LabelFrame(frame, text="WORLD TENDENCY", padding=6)
         box.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(10, 0))
         self.world_vars, self.world_values, self.tendency_sent = {}, {}, 0
@@ -7520,113 +7385,6 @@ class Window:
             self.target_window.destroy()
             self.target_window = None
 
-    def open_magic(self):
-        """A window to choose which learned spells and miracles are memorized, without the trainer in the Nexus."""
-        if self.magic_window is not None:
-            self.close_magic()
-            return
-        tk, ttk = self.tk, self.ttk
-        win = self.magic_window = tk.Toplevel(self.root)
-        win.title("Spell Memorization")
-        win.columnconfigure(0, weight=1)
-        box = ttk.Frame(win, padding=8)
-        box.grid(sticky="nsew")
-        box.columnconfigure(0, weight=1)
-        self.magic_text = tk.StringVar(value="Reading...")
-        ttk.Label(box, textvariable=self.magic_text, width=48, wraplength=360).grid(row=0, column=0, sticky="w")
-        self.magic_boxes = ttk.Frame(box)
-        self.magic_boxes.grid(row=1, column=0, sticky="ew", pady=(6, 0))
-        self.magic_boxes.columnconfigure(0, weight=1)
-        self.magic_boxes.columnconfigure(1, weight=1)
-        ttk.Button(box, text="Refresh", width=10, command=lambda: self.send("magic_read", None)).grid(
-            row=2, column=0, sticky="w", pady=(8, 0))
-        self.magic_parts, self.magic_vars, self.shown_magic = [], {}, -1
-        self.place_window(win, "magic_position", (60, 60))
-        win.after(100, lambda: self.style_title_bar(win))
-        win.protocol("WM_DELETE_WINDOW", self.close_magic)
-        self.send("magic_read", None)
-
-    def close_magic(self):
-        if self.magic_window is not None:
-            self.magic_window.destroy()
-            self.magic_window = None
-
-    def memorize_clicked(self, spell_id):
-        self.send("memorize", (spell_id, bool(self.magic_vars[spell_id].get())))
-
-    def ball_pictures(self):
-        """The red, blue and empty circle pictures (PNG, transparent) if all three are there, else None (circles are drawn)."""
-        if getattr(self, "balls_loaded", False):
-            return self.ball_images
-        self.balls_loaded, self.ball_images = True, None
-        here = APP_DIR
-        try:
-            images = {}
-            for key, name in BALL_FILES.items():
-                path = next(q for q in (os.path.join(here, name), os.path.join(here, "images", name),
-                                        os.path.join(BUNDLE_DIR, "images", name)) if os.path.isfile(q))
-                images[key] = self.tk.PhotoImage(file=path)
-            self.ball_images = images
-        except Exception:
-            self.ball_images = None
-        return self.ball_images
-
-    def show_magic(self):
-        """Draw what the engine read: a tick for each learned spell or miracle, ticked when it is memorized."""
-        engine = self.engine
-        if engine.magic_done == self.shown_magic or not engine.commands.empty():
-            return
-        self.shown_magic = engine.magic_done
-        info = engine.magic_info or {}
-        for part in self.magic_parts:
-            part.destroy()
-        self.magic_parts, self.magic_vars = [], {}
-        if "error" in info or "spell" not in info:
-            self.magic_text.set(info.get("error", "Not read yet") if info else "Not read yet")
-            return
-        tk, ttk = self.tk, self.ttk
-        self.magic_text.set("")
-        row = 0
-        for kind, title in (("spell", "Spells"), ("miracle", "Miracles")):
-            learned = info[kind]["list"]
-            head = ttk.Label(self.magic_boxes, text="%s you have learned (slots)" % title if learned
-                             else "No %s learned yet (Items tab)" % title.lower(), foreground="#8a8a8a")
-            head.grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 0))
-            self.magic_parts.append(head)
-            slots, used = info[kind]["slots"], info[kind]["used"]
-            pictures = self.ball_pictures()
-            size = pictures["empty"].width() if pictures else BALL
-            balls = tk.Canvas(self.magic_boxes, width=size * max(slots, 1), height=size, highlightthickness=0)
-            balls.grid(row=row + 1, column=0, columnspan=2, sticky="ew", pady=(2, 4))    # as wide as the window
-
-            def draw_balls(event=None, c=balls, n=slots, used=used, kind=kind, pictures=pictures, size=size):
-                width = c.winfo_width()
-                width = width if isinstance(width, int) and width > 1 else size * max(n, 1)
-                c.delete("all")
-                step = width / max(n, 1)              # the slots spread evenly over the whole width
-                for i in range(n):                    # empty circles, filled from the left as slots are used
-                    x = step * (i + 0.5)
-                    if pictures:
-                        c.create_image(x, 0, image=pictures[kind if i < used else "empty"], anchor="n")
-                    else:
-                        c.create_oval(x - BALL / 2 + 2, 2, x + BALL / 2 - 2, BALL - 2, width=2, outline=BALL_COLOURS[kind],
-                                      fill=BALL_COLOURS[kind] if i < used else "")
-            balls.bind("<Configure>", draw_balls)
-            draw_balls()
-            self.magic_parts.append(balls)
-            row += 2
-            for n, (ident, name, cost, memorized) in enumerate(learned):
-                var = tk.BooleanVar(value=memorized)
-                self.magic_vars[ident] = var
-                free = info[kind]["slots"] - info[kind]["used"]
-                box = ttk.Checkbutton(self.magic_boxes, text="%s (%d)" % (name, cost), variable=var,
-                                      command=lambda i=ident: self.memorize_clicked(i))
-                if not memorized and cost > free:            # no room for it: it cannot be ticked (a memorized one can always be forgotten)
-                    box.state(["disabled"])
-                box.grid(row=row + n // 2, column=n % 2, sticky="w", padx=(0, 16))
-                self.magic_parts.append(box)
-            row += (len(learned) + 1) // 2
-
     def set_my_hp(self, event=None):
         """Your HP from the box (the arrows, Enter, or leaving the box). Only when it is not what the game has."""
         if event is not None and not self.hp_editing:    # leaving the box without typing must not write an old HP
@@ -7713,12 +7471,6 @@ class Window:
         self.hitbox_tick += 1
         if self.hitbox_tick % 20 == 0:              # every 2 seconds: allowed, or the game closed, in the meantime
             self.show_hitboxes()
-        if self.magic_window is not None:
-            self.show_magic()
-            self.remember_window(self.magic_window, "magic_position")
-            self.magic_tick += 1
-            if self.magic_tick % 20 == 0:       # follow what happens in the game
-                self.send("magic_read", None)
         # Only show what the engine really has on. While a click is still queued, leave the boxes alone.
         if engine.commands.empty():
             for action, on in engine.state().items():
