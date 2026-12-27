@@ -76,7 +76,7 @@ again, and uses it to draw other things players never see. It needs Soulbrandt 0
 | Box | What it shows |
 |---|---|
 | Hitboxes: characters, attacks | the body the game uses for collisions (not the parts of it that can be hit), and each attack |
-| Hurtboxes | the parts of each body that attacks can hit, up to 30 m away |
+| Hurtboxes | the parts of each body that attacks can hit, up to 20 m away |
 | Navmesh near you | the floor that enemies can walk on, up to 12 m around you |
 | Event triggers near you | the zones that the game's events watch, up to 40 m away |
 | Enemy paths | the way an enemy has worked out |
