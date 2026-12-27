@@ -13,7 +13,7 @@
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "14"
+#define HITBOX_VERSION "15"
 
 #include <math.h>
 #include <string.h>
@@ -125,7 +125,7 @@
 #define LIST_PASSES     0x0003000Fu   /* which passes to draw */
 #define LIST_VIEWPORT   0x00030014u   /* target whose size to take */
 #define LIST_SCISSOR    0x00030017u   /* the same */
-#define LIST_CLEAR      0x00000009u   /* what (2: depth, 4: stencil), colour, depth (a float), stencil */
+#define LIST_CLEAR      0x00000009u   /* what (2: depth), colour, depth (a float), stencil */
 #define LAYER_PASSES    0x11000100u
 /* A recorded change of the shapes' state. */
 #define CMD_STATE       0x0191FBA8u
@@ -163,7 +163,7 @@
 
 static const des_plugin_api* s_api;
 static uint32_t s_wanted;
-static unsigned s_most_lines[13];          /* of each view, for the log */
+static unsigned s_most_lines[12];          /* of each view, for the log */
 static des_game_fn s_cameras, s_submit;   /* the hooked functions' own code */
 static des_game_fn s_draw_attack, s_draw_body, s_send_camera, s_cmd_begin, s_cmd_end;
 static uint32_t s_cams;                   /* this frame's cameras; 0 outside the world (menus, loading) */
@@ -304,6 +304,7 @@ static int room(uint32_t buffer, uint32_t need)
  * picture, and Soulbrandt stops the renderer for good when it waits too long for room there: too many shapes at once
  * froze the game. What is nearest to the player goes first, and the rest is left out. */
 #define FRAME_BYTES     (256 * 1024)
+#define HIDDEN_BYTES(n) ((n) + (n) / 4)   /* lines that characters hide are cut in more pieces */
 #define ATTACK_LINES    (23 * 1024)   /* an attack's shape, measured: as lines, all of them, and filled */
 #define ATTACK_FILLED   (29 * 1024)
 
@@ -316,7 +317,7 @@ static int draw_attack(des_plugin_ctx* ctx, uint32_t buffer, uint32_t attack)
     if (rd(attack + ATK_OWNER) == 0xFFFFFFFFu) return 1;
     if (!room(buffer, ROOM_ATTACK)) return 0;
     const int lines = s_wire && !s_show_filled;
-    const int bytes = lines ? ATTACK_LINES / (int)s_attack_strips * (s_bodies_hide ? 2 : 1) : ATTACK_FILLED;
+    const int bytes = lines ? (s_bodies_hide ? HIDDEN_BYTES(ATTACK_LINES + ATTACK_LINES / 6) : ATTACK_LINES) / (int)s_attack_strips : ATTACK_FILLED;
     if (bytes > s_left) {
         s_cut++;
         return 0;
@@ -420,7 +421,7 @@ static void show_layer(des_plugin_ctx* ctx, uint32_t gfx, uint32_t layer, uint32
     ADD(LIST_VIEWPORT, color);
     ADD(LIST_SCISSOR, color);
     ADD(LIST_PASSES, LAYER_PASSES);
-    if (depth && s_see_through) ADD(LIST_CLEAR, s_bodies_hide ? 4 : 2, 0, ONE, 0);   /* the marks, or the depth */
+    if (depth && s_see_through && !s_bodies_hide) ADD(LIST_CLEAR, 2, 0, ONE, 0);
     ADD(LIST_CAMERA, handle);
     ADD(LIST_CULL, handle);
     ADD(LIST_DRAW, drawable);
@@ -529,6 +530,21 @@ static float winding(uint32_t mesh)
     return 1.0f;
 }
 
+/* Half a line's width at a distance of 1: the picture is 2 / zoom high there. Attacks, the ones with a full alpha, have
+ * wider lines. */
+static float line_width(float zoom)
+{
+    return (rdf(rd(s_drawer + DRAWER_STATE) + 0x2C) > 0.95f ? 2.6f : 1.5f) / 1080.0f / zoom;
+}
+
+/* Draw one strip in so many: small shapes on the screen have fewer lines, not to become a blot. */
+static uint32_t line_skip(vec x, vec away, float zoom)
+{
+    const float size = sqrtf(dot(x, x)) * zoom * 540.0f / sqrtf(dot(away, away) + 0.01f);
+    const uint32_t every = size > 45.0f ? 1 : size > 18.0f ? 2 : 3, many = s_attack_strips;
+    return every < many ? many : every;
+}
+
 /* The mesh's lines as strips facing the camera, in s_wire: the vertices, then the indices. Returns how many indices. */
 static uint32_t make_wire(uint32_t mesh, uint32_t view, uint32_t* vertices_made)
 {
@@ -552,14 +568,8 @@ static uint32_t make_wire(uint32_t mesh, uint32_t view, uint32_t* vertices_made)
     if (!(fabsf(det) > 1e-12f) || !(zoom > 0.01f)) return 0;
     const int flip = winding(mesh) * det < 0.0f;
 
-    /* Half a line's width at a distance of 1: the picture is 2 / zoom high there. Attacks, the ones with a full alpha,
-     * have wider lines. Small shapes on the screen have fewer lines, not to become a blot. */
-    const float width = rdf(rd(s_drawer + DRAWER_STATE) + 0x2C) > 0.95f ? 2.6f : 1.5f;
-    const float half = width / 1080.0f / zoom;
-    const float size = sqrtf(dot(x, x)) * zoom * 540.0f / sqrtf(dot(sub(at, eye), sub(at, eye)) + 0.01f);
-    const uint32_t many = s_attack_strips;
-    uint32_t every = size > 45.0f ? 1 : size > 18.0f ? 2 : 3;
-    if (every < many) every = many;
+    const float half = line_width(zoom);
+    const uint32_t every = line_skip(x, sub(at, eye), zoom);
 
     uint32_t v = 0, n = 0, strip = 0;
     for (uint32_t i = 0; i < count; strip++) {
@@ -617,68 +627,28 @@ static uint32_t make_wire(uint32_t mesh, uint32_t view, uint32_t* vertices_made)
     return n;
 }
 
-/* Lines that show through walls but not through characters. The depth alone can't tell the two apart, so the places on
- * the screen where a character is seen are marked first, in the stencil, which the game doesn't use: a capsule around
- * each character marks the pixels whose surface lies inside it. Lines are then drawn twice: with the depth where there
- * is a mark, without it elsewhere. */
-enum { PASS_MARK, PASS_ON_BODIES, PASS_ELSEWHERE };
-
 /* The renderer's states, by the game's numbers. */
-#define ST_CULL         0x00u
 #define ST_DEPTH        0x06u
 #define ST_DEPTH_FUNC   0x07u
 #define ST_DEPTH_WRITE  0x08u
-#define ST_STENCIL      0x09u
-#define ST_TWO_SIDED    0x0Au
-#define ST_FRONT        0x0Bu         /* comparison, reference, its mask, write mask; what to do on fail, depth fail, pass */
-#define ST_BACK         0x12u         /* the same for back faces */
-#define ST_COLOR_MASK   0x39u
 #define VIEW_STATES     0x08u         /* -> the game's copy of each state, a word each, from +0x10 on */
 #define ST_CACHED       0x10u
-#define CMP_EQUAL       2u
 #define CMP_LESS_EQUAL  3u
-#define CMP_NOT_EQUAL   5u
-#define CMP_ALWAYS      7u
-#define OP_KEEP         0u
-#define OP_INCREASE     6u
-#define OP_DECREASE     7u
 
 static void set_state(des_plugin_ctx* ctx, uint32_t id, uint32_t value) { call_game(ctx, s_set_state, id, value, 0); }
 
-static void set_stencil(des_plugin_ctx* ctx, uint32_t side, uint32_t compare, uint32_t on_depth_fail)
+/* What the next draws do where something is in front of them: hide, or show through it. */
+static void set_depth(des_plugin_ctx* ctx, int hides)
 {
-    const uint32_t values[7] = {compare, 0, 0xFF, 0xFF, OP_KEEP, on_depth_fail, OP_KEEP};
-    for (uint32_t i = 0; i < 7; i++) set_state(ctx, side + i, values[i]);
-}
-
-static void begin_pass(des_plugin_ctx* ctx, int pass)
-{
-    const int mark = pass == PASS_MARK;
-    set_state(ctx, ST_DEPTH, pass != PASS_ELSEWHERE);
+    set_state(ctx, ST_DEPTH, hides != 0);
     set_state(ctx, ST_DEPTH_FUNC, CMP_LESS_EQUAL);
     set_state(ctx, ST_DEPTH_WRITE, 0);
-    set_state(ctx, ST_STENCIL, 1);
-    set_state(ctx, ST_TWO_SIDED, mark);
-    if (mark) {
-        /* Counted where the depth hides a face, which also works from inside a capsule. */
-        set_state(ctx, ST_CULL, 0);
-        set_state(ctx, ST_COLOR_MASK, 0);
-        set_stencil(ctx, ST_BACK, CMP_ALWAYS, OP_INCREASE);
-    }
-    set_stencil(ctx, ST_FRONT, mark ? CMP_ALWAYS : pass == PASS_ON_BODIES ? CMP_NOT_EQUAL : CMP_EQUAL,
-                mark ? OP_DECREASE : OP_KEEP);
 }
 
-static void end_passes(des_plugin_ctx* ctx, uint32_t view)
+static void restore_depth(des_plugin_ctx* ctx, uint32_t view)
 {
-    static const uint32_t changed[] = {ST_CULL, ST_DEPTH, ST_DEPTH_FUNC, ST_DEPTH_WRITE, ST_COLOR_MASK};
     const uint32_t states = rd(view + VIEW_STATES);
-    for (unsigned i = 0; states && i < sizeof changed / sizeof changed[0]; i++) {
-        const uint32_t was = rd(states + ST_CACHED + changed[i] * 4);
-        set_state(ctx, changed[i], changed[i] == ST_COLOR_MASK && !was ? 0xF : was);
-    }
-    set_state(ctx, ST_STENCIL, 0);
-    set_state(ctx, ST_TWO_SIDED, 0);
+    for (uint32_t id = ST_DEPTH; states && id <= ST_DEPTH_WRITE; id++) set_state(ctx, id, rd(states + ST_CACHED + id * 4));
 }
 
 /* Draws the triangles in s_wire. The game copies them before it returns. */
@@ -693,20 +663,6 @@ static void draw_strips(des_plugin_ctx* ctx, uint32_t view, uint32_t vertices, u
     r[8] = s_wire + WIRE_VERTICES * VERTEX_SIZE, r[9] = 0, r[10] = s_wire;
     s_draw_user(ctx);
     r[1] = sp;
-}
-
-/* The same for lines, in the passes they need. */
-static void draw_lines(des_plugin_ctx* ctx, uint32_t view, uint32_t vertices, uint32_t indices)
-{
-    if (!s_bodies_hide) {
-        draw_strips(ctx, view, vertices, indices);
-        return;
-    }
-    begin_pass(ctx, PASS_ON_BODIES);
-    draw_strips(ctx, view, vertices, indices);
-    begin_pass(ctx, PASS_ELSEWHERE);
-    draw_strips(ctx, view, vertices, indices);
-    end_passes(ctx, view);
 }
 
 /* ---- The other views: the navmesh, event areas, enemy paths, sight and sounds. Their data is read from the game's
@@ -752,14 +708,14 @@ static void draw_lines(des_plugin_ctx* ctx, uint32_t view, uint32_t vertices, ui
 
 /* A view's fill comes right after its lines. */
 enum { VIEW_NAVMESH, VIEW_NAVMESH_FILL, VIEW_AREAS, VIEW_PATHS, VIEW_SIGHT, VIEW_SIGHT_FILL, VIEW_SOUND, VIEW_SOUND_FILL,
-       VIEW_HURT, VIEW_HURT_FILL, VIEW_BODY, VIEW_BODY_FILL, VIEW_MARK, VIEWS };
-/* VIEW_BODY: the characters' own capsules. VIEW_MARK: where characters are, drawn first and never seen. */
+       VIEW_HURT, VIEW_HURT_FILL, VIEW_BODY, VIEW_BODY_FILL, VIEWS };
+/* VIEW_BODY: the characters' own capsules. */
 static const float s_view_rgb[VIEWS][3] = {
     {0.1f, 0.9f, 0.9f}, {0.1f, 0.6f, 0.9f}, {1.0f, 1.0f, 1.0f}, {0.3f, 1.0f, 0.2f}, {1.0f, 0.3f, 0.9f}, {1.0f, 0.3f, 0.9f},
     {1.0f, 0.55f, 0.1f}, {1.0f, 0.55f, 0.1f}, {0.1f, 0.1f, 0.9f}, {0.1f, 0.1f, 0.9f}, {1.0f, 0.85f, 0.15f},
-    {0.1f, 0.45f, 1.0f}, {0.0f, 0.0f, 0.0f}};
+    {0.1f, 0.45f, 1.0f}};
 /* How solid each is. Lines and fills must stay further apart than all the steps below together. */
-static const float s_view_alpha[VIEWS] = {0.80f, 0.25f, 0.80f, 0.80f, 0.80f, 0.12f, 0.80f, 0.16f, 0.80f, 0.20f, 0.80f, 0.30f, 0.40f};
+static const float s_view_alpha[VIEWS] = {0.80f, 0.25f, 0.80f, 0.80f, 0.80f, 0.12f, 0.80f, 0.16f, 0.80f, 0.20f, 0.80f, 0.30f};
 
 #define NAV_BYTES       (112 * 1024)  /* the navmesh's part of it: it comes closer rather than take more */
 #define POINT_BYTES     (2 * (int)VERTEX_SIZE)
@@ -808,10 +764,10 @@ static int sound_vec(vec a) { return fabsf(a.x) < 1e5f && fabsf(a.y) < 1e5f && f
 
 static int same(vec a, vec b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 
-/* Takes a shape's bytes from the frame's; 0 when there are not enough left. Marked bodies make every shape go twice. */
+/* Takes a shape's bytes from the frame's; 0 when there are not enough left. */
 static int spend(int bytes)
 {
-    if (s_bodies_hide && s_view != &s_views[s_frame][VIEW_MARK]) bytes *= 2;
+    if (s_bodies_hide) bytes = HIDDEN_BYTES(bytes);
     if (bytes > s_left) {
         s_cut++;
         return 0;
@@ -1405,17 +1361,6 @@ static void add_body(uint32_t body, float away)
     s_bodies++;
 }
 
-/* Marks a character's place on the screen: a capsule wide enough for its arms. */
-static void add_mark(uint32_t body)
-{
-    const float radius = rdf(body + BODY_RADIUS), height = rdf(body + BODY_HEIGHT);
-    if (!sane(radius) || !sane(height)) return;
-    const float r = radius * 1.6f + 0.1f;
-    const vec feet = rdv(body + BODY_POSITION);
-    const float low = r - 0.1f, high = height * 1.1f + 0.1f - r;
-    add_capsule(0, s_view, add(feet, (vec){0, low, 0}), add(feet, (vec){0, high > low ? high : low, 0}), r, 8, 2, 0);
-}
-
 /* The characters around the player, nearest first: the player's own is the first. Once a frame. */
 typedef struct { uint32_t chr, body; float away; } near_t;
 static near_t s_near[MAX_CHRS + 1];
@@ -1446,11 +1391,102 @@ static void find_characters(int view)
 {
     for (unsigned i = 0; i < s_near_count; i++) {
         const near_t* const c = &s_near[i];
-        if (view == VIEW_MARK) add_mark(c->body);
-        else if (view == VIEW_BODY) add_body(c->body, c->away);
+        if (view == VIEW_BODY) add_body(c->body, c->away);
         else if (c->away < HURT_NEAR && (!i || (readable(c->chr + CHR_HP, 4) && (int32_t)rd(c->chr + CHR_HP) > 0)))
             add_hurtboxes(c->chr, c->away);
     }
+}
+
+/* Lines that show through walls but not through characters. The depth alone can't tell the two apart, and Soulbrandt has
+ * no stencil to mark one of them in. So the renderer's thread looks at which lines pass behind a character, or inside it:
+ * those are drawn with the depth, for its body to hide them, and the others without. A character that is itself behind a
+ * wall hides nothing: a ray from the camera tells, for its legs, trunk and head apart. */
+#define HIDERS          32
+#define BANDS           3
+#define HIDERS_MS       0.5           /* the most for the rays of one frame */
+
+typedef struct {
+    vec feet;
+    float r, height;                      /* wide enough for its arms */
+    uint8_t seen[BANDS];
+} hider_t;
+
+static struct { unsigned count; hider_t at[HIDERS]; } s_hiders[FRAMES];
+static struct { uint32_t chr; uint8_t seen[BANDS]; } s_hider_seen[HIDERS];   /* what the rays found last */
+static volatile unsigned s_hiders_ready;   /* the last frame of s_hiders that is whole */
+static volatile int s_eye_known;
+static vec s_eye;                         /* the camera's place, from the renderer's thread */
+
+static void find_hiders(des_plugin_ctx* ctx)
+{
+    static unsigned turn;
+    if (!s_bodies_hide) return;
+    const uint32_t world = s_eye_known ? ray_world() : 0;
+    const vec eye = s_eye;
+    const double from = now_ms();
+    const unsigned count = s_near_count < HIDERS ? s_near_count : HIDERS;
+    unsigned n = 0;
+    turn++;
+    for (unsigned i = 0; i < count; i++) {
+        const float radius = rdf(s_near[i].body + BODY_RADIUS), height = rdf(s_near[i].body + BODY_HEIGHT);
+        if (!sane(radius) || !sane(height)) continue;
+        hider_t* const h = &s_hiders[s_frame].at[n++];
+        h->feet = rdv(s_near[i].body + BODY_POSITION);
+        h->r = radius * 1.6f + 0.1f;
+        h->height = height * 1.1f + 0.1f;
+
+        /* The slot depends on the place in the list, which changes little; a new character is seen until its turn. */
+        const int same_one = s_hider_seen[i].chr == s_near[i].chr;
+        if (!same_one) s_hider_seen[i].chr = s_near[i].chr, memset(s_hider_seen[i].seen, 1, BANDS);
+        if (world && (!same_one || (turn + i) % 8 == 0) && now_ms() - from < HIDERS_MS) {
+            for (int band = 0; band < BANDS; band++) {
+                const vec to = add(h->feet, (vec){0, height * ((float)band + 0.5f) / (float)BANDS, 0});
+                const vec way = sub(to, eye);
+                const float away = sqrtf(dot(way, way)), stop = radius + 0.15f;   /* before its own body */
+                s_hider_seen[i].seen[band] =
+                    !(away > stop + 0.1f) || ray(ctx, world, eye, add(eye, mul(way, 1.0f - stop / away))) >= 1.0f;
+            }
+        }
+        memcpy(h->seen, s_hider_seen[i].seen, BANDS);
+    }
+    s_rays_ms += now_ms() - from;
+    s_hiders[s_frame].count = n;
+    s_hiders_ready = s_frame;
+}
+
+/* Which character the way from the eye to p goes through, from 1 on: an upright cylinder around each. The furthest, when
+ * there are several; 0 when there is none. */
+static int behind_body(const hider_t* h, unsigned count, vec eye, vec p)
+{
+    const hider_t* const all = h;
+    int found = 0;
+    float furthest = -1.0f;
+    const float dx = p.x - eye.x, dz = p.z - eye.z, a = dx * dx + dz * dz;
+    for (; count; count--, h++) {
+        const float cx = h->feet.x - eye.x, cz = h->feet.z - eye.z, side = dx * cz - dz * cx, r2 = h->r * h->r;
+        if (side * side > r2 * a) continue;   /* it passes beside this one */
+        float in = 0.0f, out = 1.0f;
+        if (cx * cx + cz * cz < r2 && eye.y > h->feet.y && eye.y < h->feet.y + h->height) continue;   /* the camera is in it */
+        if (a > 1e-6f) {
+            const float middle = (dx * cx + dz * cz) / a, half = sqrtf(r2 / a - side * side / (a * a));
+            if (middle - half > in) in = middle - half;
+            if (middle + half < out) out = middle + half;
+        } else if (cx * cx + cz * cz > r2) {
+            continue;
+        }
+        if (in > out) continue;
+        /* The heights at which it is inside the cylinder, over the feet. */
+        const float rise = p.y - eye.y, base = eye.y - h->feet.y;
+        float low = base + rise * in, high = base + rise * out;
+        if (low > high) { const float swap = low; low = high, high = swap; }
+        if (low < -0.2f) low = -0.2f;
+        if (high > h->height) high = h->height;
+        if (low > high) continue;
+        const int band = (int)((low + high) * 0.5f / h->height * (float)BANDS);
+        if (h->seen[band < 0 ? 0 : band >= BANDS ? BANDS - 1 : band] && cx * cx + cz * cz > furthest)
+            furthest = cx * cx + cz * cz, found = (int)(h - all) + 1;
+    }
+    return found;
 }
 
 /* The player's body, when it can be read; else 0. */
@@ -1490,8 +1526,7 @@ static int draw_carrier(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer, ui
     return drawn;
 }
 
-/* The start of a frame: before any other shape, the marks for the ones that characters hide. Returns the player's body,
- * or 0 when the views can't be drawn. */
+/* The start of a frame. Returns the player's body, or 0 when the views can't be drawn. */
 static uint32_t begin_views(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer)
 {
     s_frame = (s_frame + 1) % FRAMES;
@@ -1511,11 +1546,7 @@ static uint32_t begin_views(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer
         return 0;
     }
     find_near(body);
-    if (s_bodies_hide) {
-        s_view = &s_views[s_frame][VIEW_MARK];
-        find_characters(VIEW_MARK);
-        draw_carrier(ctx, layer, buffer, body, VIEW_MARK);
-    }
+    find_hiders(ctx);
     return body;
 }
 
@@ -1540,7 +1571,7 @@ static void draw_views(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer, uin
     s_view = &views[VIEW_HURT];
     if (s_wanted & SHOW_HURTBOXES) find_characters(VIEW_HURT);
 
-    for (unsigned v = 0; v < VIEW_MARK; v++)
+    for (unsigned v = 0; v < VIEWS; v++)
         if (!draw_carrier(ctx, layer, buffer, body, v)) break;
 }
 
@@ -1548,17 +1579,16 @@ static void draw_views(des_plugin_ctx* ctx, uint32_t layer, uint32_t buffer, uin
 typedef struct {
     des_plugin_ctx* ctx;
     uint32_t view;
-    const uint8_t* like;
+    uint8_t like[VERTEX_SIZE];
     vec at, yz, zx, xy;
     float det;
     uint32_t v, n;
-    int mark;
     vec at_vertex[WIRE_VERTICES];         /* where each vertex is, to share the ones that fills have in common */
 } batch_t;
 
 static void send_batch(batch_t* b)
 {
-    if (b->n) (b->mark ? draw_strips : draw_lines)(b->ctx, b->view, b->v, b->n);
+    if (b->n) draw_strips(b->ctx, b->view, b->v, b->n);
     b->v = b->n = 0;
 }
 
@@ -1582,51 +1612,91 @@ static uint32_t shared_vertex(batch_t* b, vec p)
     return b->v - 1;
 }
 
-/* Both ways round: only one of them faces the camera. Marks need to know which way each faces, so they go one way. */
+/* Both ways round: only one of them faces the camera. */
 static void batch_triangle(batch_t* b, uint32_t i, uint32_t j, uint32_t k)
 {
     uint8_t* const to = (uint8_t*)s_api->guest(s_wire) + WIRE_VERTICES * VERTEX_SIZE;
     const uint32_t index[6] = {i, j, k, i, k, j};
-    for (int q = 0; q < (b->mark ? 3 : 6); q++) put16(to + b->n++ * 2, index[q]);
+    for (int q = 0; q < 6; q++) put16(to + b->n++ * 2, index[q]);
 }
 
-static void draw_view(des_plugin_ctx* ctx, const view_t* from, uint32_t mesh, uint32_t view)
-{
-    const uint32_t values = rd(rd(s_drawer + DRAWER_SHADER) + SHADER_VALUES), camera = rd(view + VIEW_CAMERA);
-    const uint32_t vertices = rd(mesh + MESH_VERTICES);
-    const int mark = (from - &s_views[0][0]) % VIEWS == VIEW_MARK;
-    if (mark && !s_bodies_hide) return;
-    if (!values || !camera || !vertices) return;
-    const uint32_t m = values + VALUES_MATRIX;
-    const vec x = {rdf(m), rdf(m + 0x10), rdf(m + 0x20)}, y = {rdf(m + 4), rdf(m + 0x14), rdf(m + 0x24)};
-    const vec z = {rdf(m + 8), rdf(m + 0x18), rdf(m + 0x28)};
-    uint8_t like[VERTEX_SIZE];
-    memcpy(like, s_api->guest(vertices), sizeof like);
-    static batch_t b;   /* only the renderer's thread comes here */
-    b.ctx = ctx, b.view = view, b.like = like, b.v = b.n = 0, b.mark = mark;
-    b.at = (vec){rdf(m + 0xC), rdf(m + 0x1C), rdf(m + 0x2C)};
-    b.yz = cross(y, z), b.zx = cross(z, x), b.xy = cross(x, y), b.det = dot(x, cross(y, z));
-    const vec eye = rdv(camera + 0x40);
-    const float zoom = rdf(camera + 0xA4);
-    if (!(fabsf(b.det) > 1e-12f) || !(zoom > 0.01f)) return;
-    const float half = 1.6f / 1080.0f / zoom;
+/* Lines, as points that are joined where `first` is 0. */
+#define SPLIT_POINTS    (VIEW_POINTS + VIEW_POINTS / 4)
+#define SPLIT_STEP      0.4f          /* narrower than any character */
 
-    if (mark) begin_pass(ctx, PASS_MARK);
-    for (unsigned i = 0; i < from->fills && i < VIEW_FILLS; i++) {
-        if (b.v + 3 > WIRE_VERTICES || b.n + 6 > WIRE_INDICES) send_batch(&b);
-        const fill_t* const f = &from->fill[i];
-        const uint32_t c0 = shared_vertex(&b, f->p[0]), c1 = shared_vertex(&b, f->p[1]), c2 = shared_vertex(&b, f->p[2]);
-        batch_triangle(&b, c0, c1, c2);
+typedef struct {
+    unsigned points;
+    vec point[SPLIT_POINTS];
+    uint8_t first[SPLIT_POINTS];
+    uint8_t behind[SPLIT_POINTS];         /* the character that the piece ending here passes behind, or 0 */
+} split_t;
+
+static void split_point(split_t* to, vec p, int first, int behind)
+{
+    if (to->points == SPLIT_POINTS) return;
+    to->point[to->points] = p, to->first[to->points] = (uint8_t)first, to->behind[to->points] = (uint8_t)behind;
+    to->points++;
+}
+
+/* Cuts the lines where they go behind a character or come out. */
+static void split_lines(split_t* to, const vec* point, const uint8_t* first, unsigned points, unsigned frame, vec eye)
+{
+    const hider_t* const h = s_hiders[frame].at;
+    const unsigned count = s_hiders[frame].count < HIDERS ? s_hiders[frame].count : HIDERS;
+    int was = 0;
+    to->points = 0;
+    for (unsigned i = 0; i < points; i++) {
+        if (first[i] || !i) {
+            was = behind_body(h, count, eye, point[i]);
+            split_point(to, point[i], 1, 0);
+            continue;
+        }
+        const vec a = point[i - 1], step = sub(point[i], a);
+        const float length = sqrtf(dot(step, step));
+        const int pieces = length > SPLIT_STEP * 32.0f ? 32 : length > SPLIT_STEP ? (int)(length / SPLIT_STEP) + 1 : 1;
+        for (int k = 1; k <= pieces; k++) {
+            const int now = behind_body(h, count, eye, add(a, mul(step, (float)k / (float)pieces)));
+            if (now == was) continue;
+            float low = (float)(k - 1) / (float)pieces, high = (float)k / (float)pieces;
+            for (int t = 0; t < 5; t++) {
+                const float middle = (low + high) * 0.5f;
+                if (behind_body(h, count, eye, add(a, mul(step, middle))) == was) low = middle;
+                else high = middle;
+            }
+            split_point(to, add(a, mul(step, high)), 0, was);
+            was = now;
+        }
+        split_point(to, point[i], 0, was);
     }
-    /* Each line's points become two vertices, one on each side of it. */
-    const unsigned points = from->points < VIEW_POINTS ? from->points : VIEW_POINTS;
+}
+
+/* Where to draw a point that a character is in front of: on the same place of the screen, but right behind that character,
+ * so that its body hides it and a wall further back doesn't. */
+static vec bring_near(const hider_t* h, vec eye, vec p)
+{
+    const vec way = sub(p, eye), to = sub(h->feet, eye);
+    const float flat = sqrtf(way.x * way.x + way.z * way.z), stop = sqrtf(to.x * to.x + to.z * to.z) + h->r;
+    return flat > stop ? add(eye, mul(way, stop / flat)) : p;
+}
+
+/* Each line's points become two vertices, one on each side of it. `behind`: only the pieces with `want` there, or all of
+ * them when there is no list. `body`: the character these pieces are behind, or 0. */
+static void batch_lines(batch_t* b, const vec* p, const uint8_t* first, const uint8_t* behind, int want, unsigned points,
+                        const hider_t* body, vec eye, float half)
+{
+    int drawing = 0;   /* the last pair of vertices is the point before this one */
     vec last[2] = {{0, 0, 0}, {0, 0, 0}};
     for (unsigned i = 0, start = 0, end = 0; i < points; i++) {
         if (i == end) {
             start = i;
-            for (end = i + 1; end < points && !from->first[end];) end++;
+            for (end = i + 1; end < points && !first[end];) end++;
         }
-        const vec* const p = from->point;
+        const int here = i > start && (!behind || behind[i] == want);
+        const int next = i + 1 < end && (!behind || behind[i + 1] == want);
+        if (!here && !next) {
+            drawing = 0;
+            continue;
+        }
         const int closed = end - start > 2 && same(p[start], p[end - 1]);
         const vec before = i > start ? p[i - 1] : closed ? p[end - 2] : p[i];
         const vec after = i + 1 < end ? p[i + 1] : closed ? p[start + 1] : p[i];
@@ -1634,21 +1704,136 @@ static void draw_view(des_plugin_ctx* ctx, const view_t* from, uint32_t mesh, ui
         vec side = cross(sub(after, before), to_eye);
         const float length = sqrtf(dot(side, side));
         side = mul(side, length > 1e-9f ? half * sqrtf(dot(to_eye, to_eye)) / length : 0.0f);
-        if (b.v + 4 > WIRE_VERTICES || b.n + 12 > WIRE_INDICES) {
-            send_batch(&b);
-            if (i > start) batch_vertex(&b, last[0]), batch_vertex(&b, last[1]);
+        if (b->v + 4 > WIRE_VERTICES || b->n + 12 > WIRE_INDICES) {
+            send_batch(b);
+            if (drawing) batch_vertex(b, last[0]), batch_vertex(b, last[1]);
         }
         last[0] = sub(p[i], side), last[1] = add(p[i], side);
-        batch_vertex(&b, last[0]);
-        batch_vertex(&b, last[1]);
-        if (i == start) continue;
-        const uint32_t v = b.v - 4;
-        batch_triangle(&b, v, v + 1, v + 2);
-        batch_triangle(&b, v + 2, v + 1, v + 3);
+        if (body) last[0] = bring_near(body, eye, last[0]), last[1] = bring_near(body, eye, last[1]);
+        batch_vertex(b, last[0]);
+        batch_vertex(b, last[1]);
+        if (here && drawing) {
+            const uint32_t v = b->v - 4;
+            batch_triangle(b, v, v + 1, v + 2);
+            batch_triangle(b, v + 2, v + 1, v + 3);
+        }
+        drawing = 1;
     }
-    send_batch(&b);
-    if (mark) end_passes(ctx, view);
+}
+
+/* `hide`: characters hide what is behind them. */
+static void draw_points(batch_t* b, const vec* p, const uint8_t* first, unsigned points, unsigned frame, int hide, vec eye,
+                        float half)
+{
+    static split_t split;   /* only the renderer's thread comes here */
+    if (!hide) {
+        batch_lines(b, p, first, 0, 0, points, 0, eye, half);
+        send_batch(b);
+        return;
+    }
+    s_eye = eye, s_eye_known = 1;
+    split_lines(&split, p, first, points, frame, eye);
+    uint8_t used[HIDERS + 1] = {0};
+    for (unsigned i = 0; i < split.points; i++) used[split.behind[i]] = 1;
+    set_depth(b->ctx, 0);
+    batch_lines(b, split.point, split.first, split.behind, 0, split.points, 0, eye, half);
+    send_batch(b);
+    set_depth(b->ctx, 1);
+    for (int i = 1; i <= HIDERS; i++)
+        if (used[i])
+            batch_lines(b, split.point, split.first, split.behind, i, split.points, &s_hiders[frame].at[i - 1], eye, half);
+    send_batch(b);
+}
+
+/* Gets a batch ready for the mesh being drawn, and tells where the camera is. 0 when it can't be. */
+static int open_batch(batch_t* b, des_plugin_ctx* ctx, uint32_t mesh, uint32_t view, vec* eye, float* zoom)
+{
+    const uint32_t values = rd(rd(s_drawer + DRAWER_SHADER) + SHADER_VALUES), camera = rd(view + VIEW_CAMERA);
+    const uint32_t vertices = rd(mesh + MESH_VERTICES);
+    if (!values || !camera || !vertices) return 0;
+    const uint32_t m = values + VALUES_MATRIX;
+    const vec x = {rdf(m), rdf(m + 0x10), rdf(m + 0x20)}, y = {rdf(m + 4), rdf(m + 0x14), rdf(m + 0x24)};
+    const vec z = {rdf(m + 8), rdf(m + 0x18), rdf(m + 0x28)};
+    memcpy(b->like, s_api->guest(vertices), sizeof b->like);
+    b->ctx = ctx, b->view = view, b->v = b->n = 0;
+    b->at = (vec){rdf(m + 0xC), rdf(m + 0x1C), rdf(m + 0x2C)};
+    b->yz = cross(y, z), b->zx = cross(z, x), b->xy = cross(x, y), b->det = dot(x, cross(y, z));
+    *eye = rdv(camera + 0x40);
+    *zoom = rdf(camera + 0xA4);
+    return fabsf(b->det) > 1e-12f && *zoom > 0.01f;
+}
+
+static batch_t s_batch;                   /* only for the renderer's thread */
+
+static void draw_view(des_plugin_ctx* ctx, const view_t* from, uint32_t mesh, uint32_t view)
+{
+    batch_t* const b = &s_batch;
+    const int hide = s_bodies_hide;   /* once: the game's thread may change it meanwhile */
+    vec eye;
+    float zoom;
+    if (!open_batch(b, ctx, mesh, view, &eye, &zoom)) return;
+    if (hide && from->fills) set_depth(ctx, 0);   /* only lines are hidden by characters */
+    for (unsigned i = 0; i < from->fills && i < VIEW_FILLS; i++) {
+        if (b->v + 3 > WIRE_VERTICES || b->n + 6 > WIRE_INDICES) send_batch(b);
+        const fill_t* const f = &from->fill[i];
+        const uint32_t c0 = shared_vertex(b, f->p[0]), c1 = shared_vertex(b, f->p[1]), c2 = shared_vertex(b, f->p[2]);
+        batch_triangle(b, c0, c1, c2);
+    }
+    if (hide) send_batch(b);   /* the lines have another state */
+    draw_points(b, from->point, from->first, from->points < VIEW_POINTS ? from->points : VIEW_POINTS,
+                (unsigned)(from - &s_views[0][0]) / VIEWS, hide, eye, 1.6f / 1080.0f / zoom);
+    if (hide) restore_depth(ctx, view);
     s_carried++;
+}
+
+/* The lines of the mesh being drawn, in the world. Returns how many points. */
+static unsigned mesh_lines(uint32_t mesh, vec eye, float zoom, vec* point, uint8_t* first, unsigned most)
+{
+    const uint32_t vertices = rd(mesh + MESH_VERTICES), lines = rd(mesh + MESH_LINES);
+    const uint32_t vertex_count = rd(mesh + MESH_COUNT), count = rd(mesh + MESH_LINE_COUNT);
+    if (!lines) return 0;
+    const uint32_t m = rd(rd(s_drawer + DRAWER_SHADER) + SHADER_VALUES) + VALUES_MATRIX;   /* checked by open_batch */
+    const vec x = {rdf(m), rdf(m + 0x10), rdf(m + 0x20)}, y = {rdf(m + 4), rdf(m + 0x14), rdf(m + 0x24)};
+    const vec z = {rdf(m + 8), rdf(m + 0x18), rdf(m + 0x28)}, at = {rdf(m + 0xC), rdf(m + 0x1C), rdf(m + 0x2C)};
+    const uint32_t every = line_skip(x, sub(at, eye), zoom);
+    unsigned n = 0;
+    uint32_t strip = 0;
+    int fresh = 1;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint32_t index = rd16(lines + i * 2);
+        if (index == 0xFFFFu) {
+            strip++, fresh = 1;
+            continue;
+        }
+        if (index >= vertex_count) return 0;
+        if (strip % every) continue;
+        if (n == most) break;
+        const vec o = rdv(vertices + index * VERTEX_SIZE);
+        const vec p = add(add(mul(x, o.x), mul(y, o.y)), add(mul(z, o.z), at));
+        if (!fresh) {   /* the rings at the poles are a single point */
+            const vec step = sub(p, point[n - 1]);
+            if (dot(step, step) < 1e-10f) continue;
+        }
+        point[n] = p, first[n++] = (uint8_t)fresh;
+        fresh = 0;
+    }
+    return n;
+}
+
+/* An attack's lines, when characters hide what is behind them. 0 when it can't be done. */
+static int draw_attack_lines(des_plugin_ctx* ctx, uint32_t mesh, uint32_t view)
+{
+    static vec point[VIEW_POINTS];
+    static uint8_t first[VIEW_POINTS];
+    batch_t* const b = &s_batch;
+    vec eye;
+    float zoom;
+    if (!open_batch(b, ctx, mesh, view, &eye, &zoom)) return 0;
+    const unsigned points = mesh_lines(mesh, eye, zoom, point, first, VIEW_POINTS);
+    if (!points) return 0;
+    draw_points(b, point, first, points, s_hiders_ready, 1, eye, line_width(zoom));
+    restore_depth(ctx, view);
+    return 1;
 }
 
 /* The game's own switches for what it draws. Only touched when asked, and put back once. */
@@ -1678,13 +1863,18 @@ static void outline(des_plugin_ctx* ctx)
         s_wire_ms += now_ms() - from;
         return;
     }
+    if (s_bodies_hide && s_drawer && s_wire && draw_attack_lines(ctx, mesh, view)) {
+        s_wired++;
+        s_wire_ms += now_ms() - from;
+        return;
+    }
     const uint32_t indices = s_drawer && s_wire ? make_wire(mesh, view, &vertices) : 0;
     if (!indices) {
         if (s_drawer) s_unwired++;
         s_outline(ctx);
         return;
     }
-    draw_lines(ctx, view, vertices, indices);
+    draw_strips(ctx, view, vertices, indices);
     s_wired++;
     s_wire_ms += now_ms() - from;
 }
@@ -1723,9 +1913,11 @@ static void report(double ms)
                s_most_lines[VIEW_SIGHT], s_most_lines[VIEW_SOUND]);
     s_api->log("hitboxes", "hurtboxes: %u drawn, %u of another shape (the last: %u); most points %u", s_parts, s_other_parts,
                s_other_kind, s_most_lines[VIEW_HURT]);
-    if (s_wanted & SHOW_SIGHT)
-        s_api->log("hitboxes", "sight: %u rays, %u hit something, %.4f ms each; world %08X", s_rays, s_rays_hit,
-                   s_rays ? s_rays_ms / s_rays : 0.0, ray_world());
+    if (s_rays)
+        s_api->log("hitboxes", "rays: %u, %u hit something, %.4f ms each; world %08X", s_rays, s_rays_hit,
+                   s_rays_ms / s_rays, ray_world());
+    else if (s_wanted & (SHOW_SIGHT | BODIES_HIDE))
+        s_api->log("hitboxes", "rays: none sent; world %08X", ray_world());
     s_rays = s_rays_hit = 0;
     s_rays_ms = 0.0;
     if (s_cut) s_api->log("hitboxes", "too much for one frame: %u shapes left out", s_cut);
