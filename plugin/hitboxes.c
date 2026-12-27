@@ -13,7 +13,7 @@
  * Nothing shows until the app asks for it. */
 #include "des_plugin.h"
 
-#define HITBOX_VERSION "10"
+#define HITBOX_VERSION "11"
 
 #include <math.h>
 #include <string.h>
@@ -452,8 +452,6 @@ static void set_look(uint32_t buffer, uint32_t from, int wire, float alpha, cons
         wr(state, fields | STATE_BLEND | STATE_OUTLINE);
         for (uint32_t c = color; c < color + 0x20; c += 0x10) {
             for (uint32_t i = 0; rgb && i < 3; i++) wrf(c + i * 4, rgb[i]);
-            /* The game's yellow attacks would look like the characters. */
-            if (wire && !rgb && rdf(c) > 0.5f && rdf(c + 4) > 0.5f && rdf(c + 8) < 0.5f) wrf(c + 4, rdf(c + 4) * 0.35f);
             wrf(c + 0xC, alpha);
         }
         s_filled++;
