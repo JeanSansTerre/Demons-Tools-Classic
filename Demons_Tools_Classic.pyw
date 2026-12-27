@@ -88,10 +88,10 @@ LOG_PATH = os.path.join(APP_DIR, "soulbrandt_cheats.log")
 SETTINGS_PATH = os.path.join(APP_DIR, "soulbrandt_cheats_settings.json")
 SPOTS_PATH = os.path.join(APP_DIR, "demons_tools_spots.json")
 GAME_EXE = "Soulbrandt.exe"
-LINKS = {   # what the top of the window says
-    "closed": ("Game not running", "#e0584f"),
-    "starting": ("Soulbrandt is open, waiting for the game to load", "#e0a040"),
-    "attached": ("Attached to the game", "#6fcf6f"),
+LINKS = {   # what the red bar at the top of the window says
+    "closed": ("Game not running", "#f0c4b8"),
+    "starting": ("Soulbrandt is open, waiting for the game to load", "#ffc46b"),
+    "attached": ("Attached to the game", "#8fe08f"),
 }
 
 
@@ -6347,10 +6347,18 @@ def install_update(release):
 
 # ---------------------------------------------------------------- window
 
-BANNER_RED = "#6e1c1c"                    # the top band of the window
+BANNER_RED = "#6e1c1c"                    # the title bar (Windows 11) and the bar right under it
 # the window around the tabs is darker than the tabs' contents, so the boxes stand out from the bottom row
 COLOURS = {"bg": "#0f0f0f", "card": "#1d1d1b", "panel": "#2e2e2b", "hi": "#44443f", "text": "#f0e5d1",
-           "muted": "#8f8878", "red": "#9a2b2b", "gold": "#d9b26a", "field": "#0c0c0c", "line": "#5b574d"}
+           "muted": "#8f8878", "red": "#9a2b2b", "underline": "#d03a3a", "gold": "#d9b26a", "field": "#0c0c0c", "line": "#5b574d"}
+
+
+# the box above the game mod's Install button
+MOD_INFO = (("What it is", "A small optional add-on that runs inside the game, through Soulbrandt's own Mods window."),
+            ("Debug tab", "Shows hitboxes, hurtboxes, map collision, navmesh, event triggers, enemy paths, sight and sounds, "
+                          "and hides the map, objects, characters or effects."),
+            ("Enemies tab", "Makes the locked-on enemy repeat an attack, or do the one you pick."),
+            ("Good to know", "Everything else works without it. Soulbrandt keeps the game offline while it is on."))
 
 
 class PickList:
@@ -6408,19 +6416,18 @@ class Window:
         root.title("Demon's Tools Classic")
         self.apply_style()
         root.resizable(False, False)
-        outer = ttk.Frame(root, padding=10, style="Outer.TFrame")
-        outer.grid()
-
-        # the top: connection, version and updates, then the buttons for the game as a whole
-        head = ttk.Frame(outer, style="Outer.TFrame")
+        # the top: a red bar with the connection, version and updates, then the buttons for the game as a whole
+        head = ttk.Frame(root, padding=(10, 7), style="Banner.TFrame")
         head.grid(row=0, column=0, sticky="ew")
+        outer = ttk.Frame(root, padding=10, style="Outer.TFrame")
+        outer.grid(row=1, column=0)
         self.link = tk.StringVar(value=LINKS[engine.link][0])
-        self.link_label = ttk.Label(head, textvariable=self.link, foreground=LINKS[engine.link][1], style="Outer.TLabel")
+        self.link_label = ttk.Label(head, textvariable=self.link, foreground=LINKS[engine.link][1], style="Banner.TLabel")
         self.link_label.pack(side="left")
         self.build_updater(head)
         self.info = tk.StringVar(value=engine.info)
         ttk.Label(outer, textvariable=self.info, wraplength=600, foreground=COLOURS["muted"], style="Outer.TLabel").grid(
-            row=1, column=0, sticky="w", pady=(2, 0))
+            row=1, column=0, sticky="w")
         bar = ttk.Frame(outer, style="Outer.TFrame")
         bar.grid(row=2, column=0, sticky="ew", pady=(8, 10))
         ttk.Button(bar, text="Start game", command=self.start).pack(side="left", padx=(0, 6))
@@ -6464,13 +6471,8 @@ class Window:
         self.show_hitboxes()
         self.tab_buttons = {}
         for index, name in enumerate(TABS):
-            label = tk.Label(tab_bar, text=name, padx=10, pady=5, cursor="hand2", highlightthickness=1,
-                             highlightbackground="#5b574d", font=self.tab_font)
-            label.pack(side="left", padx=(0 if index == 0 else 3, 0))
-            label.bind("<Button-1>", lambda e, i=index: book.select(i))
-            label.bind("<Enter>", lambda e, n=name: self.paint_tabs(book, hover=n))
-            label.bind("<Leave>", lambda e: self.paint_tabs(book))
-            self.tab_buttons[name] = label
+            self.tab_buttons[name] = self.tab_button(
+                tab_bar, name, lambda i=index: book.select(i), lambda hover=None: self.paint_tabs(book, hover), COLOURS["bg"], 11, 5)
         book.bind("<<NotebookTabChanged>>", lambda e: self.paint_tabs(book))
         self.paint_tabs(book)
 
@@ -6558,7 +6560,7 @@ class Window:
 
     def build_hotkeys(self, frame):
         """Every action with its hotkey and a 'Set key' button: the one place where keys are chosen. One small tab
-        per page (KEY_PAGES), drawn like the main tabs (red when chosen)."""
+        per page (KEY_PAGES), drawn like the main tabs."""
         tk, ttk = self.tk, self.ttk
         top = ttk.Frame(frame)
         top.grid(row=0, column=0, sticky="w")
@@ -6581,14 +6583,9 @@ class Window:
                 ttk.Button(page, text="Set key", width=8,
                            command=lambda a=action: self.send("capture", a)).grid(row=line, column=2, pady=1)
             self.key_pages[group] = page
-        for index, group in enumerate(groups):
-            label = tk.Label(bar, text=group, padx=8, pady=3, cursor="hand2", highlightthickness=1,
-                             highlightbackground=COLOURS["line"], font=self.tab_font)
-            label.pack(side="left", padx=(0 if index == 0 else 3, 0))
-            label.bind("<Button-1>", lambda e, g=group: self.show_key_page(g))
-            label.bind("<Enter>", lambda e, g=group: self.paint_key_tabs(hover=g))
-            label.bind("<Leave>", lambda e: self.paint_key_tabs())
-            self.key_tab_buttons[group] = label
+        for group in groups:
+            self.key_tab_buttons[group] = self.tab_button(
+                bar, group, lambda g=group: self.show_key_page(g), self.paint_key_tabs, COLOURS["card"], 9, 3)
         self.show_key_page(groups[0] if groups else None)
 
     def show_key_page(self, group):
@@ -6602,13 +6599,28 @@ class Window:
         self.paint_key_tabs()
 
     def paint_key_tabs(self, hover=None):
-        for group, label in self.key_tab_buttons.items():
-            if group == self.key_page:
-                label.configure(bg=COLOURS["red"], fg="#ffffff")
-            elif group == hover:
-                label.configure(bg=COLOURS["panel"], fg=COLOURS["text"])
-            else:
-                label.configure(bg=COLOURS["card"], fg=COLOURS["muted"])
+        self.paint_tab_row(self.key_tab_buttons, self.key_page, hover)
+
+    def tab_button(self, parent, text, click, paint, back, padx, pady):
+        """One tab: its name and a line under it, drawn by paint_tab_row. Gives back both."""
+        tk = self.tk
+        tab = tk.Frame(parent, bg=back, cursor="hand2")
+        tab.pack(side="left")
+        label = tk.Label(tab, text=text, padx=padx, pady=pady, bg=back, font=self.tab_font)
+        label.pack()
+        line = tk.Frame(tab, height=3, bg=back)
+        line.pack(fill="x", padx=max(0, padx - 4))
+        for part in (tab, label, line):
+            part.bind("<Button-1>", lambda e: click())
+        tab.bind("<Enter>", lambda e: paint(hover=text))
+        tab.bind("<Leave>", lambda e: paint())
+        return label, line
+
+    def paint_tab_row(self, tabs, chosen, hover=None):
+        """The chosen tab is bright, with a red line under it; the one pointed at is bright; the others are dim."""
+        for name, (label, line) in tabs.items():
+            label.configure(fg="#ffffff" if name == chosen else COLOURS["text"] if name == hover else COLOURS["muted"])
+            line.configure(bg=COLOURS["underline"] if name == chosen else label.cget("bg"))
 
     def build_cheats(self, frame):
         """What you tick and leave on."""
@@ -6911,12 +6923,20 @@ class Window:
         self.ticks(self.box(right, "Options"), ("hit_through", "hit_filled", "view_3d"))
 
     def build_mod(self, setup):
-        """The plugin's install button. More than one tab needs it: the views, and the enemies' attacks."""
+        """What the plugin does, and its install button. More than one tab needs it: the views, and the enemies' attacks."""
         tk, ttk = self.tk, self.ttk
+        info = ttk.Frame(setup, padding=(10, 8), style="Info.TFrame")
+        info.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        setup.columnconfigure(1, weight=1)
+        for line, (what, text) in enumerate(MOD_INFO):
+            ttk.Label(info, text=what, foreground=COLOURS["gold"], style="Info.TLabel").grid(
+                row=line, column=0, sticky="nw", padx=(0, 12), pady=1)
+            ttk.Label(info, text=text, wraplength=480, justify="left", style="Info.TLabel").grid(
+                row=line, column=1, sticky="w", pady=1)
         self.hitbox_button = ttk.Button(setup, text="Install", width=12, command=self.hitbox_clicked)
-        self.hitbox_button.grid(row=0, column=0, sticky="nw", padx=(0, 10))
+        self.hitbox_button.grid(row=1, column=0, sticky="nw", padx=(0, 10))
         self.hitbox_text = tk.StringVar(value="")
-        ttk.Label(setup, textvariable=self.hitbox_text, wraplength=460, justify="left").grid(row=0, column=1, sticky="w")
+        ttk.Label(setup, textvariable=self.hitbox_text, wraplength=460, justify="left").grid(row=1, column=1, sticky="w")
         self.hitbox_state, self.hitbox_updated, self.hitbox_tick = None, False, 0
 
     def hitbox_plugin(self):
@@ -6939,8 +6959,7 @@ class Window:
                         raise
             text = {"unknown": "Start Soulbrandt once first: its folder was not found.",
                     "missing": "This copy of the app came without the game mod.",
-                    "absent": "Not installed. The Debug tab and the enemy attacks need it. The game goes offline while it "
-                              "is on.",
+                    "absent": "Not installed. Close the game, then press Install.",
                     "old": "A new version is ready. It installs itself once the game is closed.",
                     "new": "%s Now start Soulbrandt, open Mods (F1), choose hitboxes.dll under Plugins, then I trust it "
                            "and Restart now." % ("Updated." if self.hitbox_updated else "Installed."),
@@ -7022,18 +7041,11 @@ class Window:
         self.note(box, "Check for updates, at the top right, then also offers the newest test build.").pack(anchor="w", pady=(2, 0))
 
     def paint_tabs(self, book, hover=None):
-        """The tab buttons: red when chosen, grey when pointed at, dark otherwise."""
         try:
             chosen = TABS[book.index("current")]
         except Exception:
             chosen = TABS[0]
-        for name, label in self.tab_buttons.items():
-            if name == chosen:
-                label.configure(bg="#9a2b2b", fg="#ffffff")
-            elif name == hover:
-                label.configure(bg=COLOURS["panel"], fg=COLOURS["text"])
-            else:
-                label.configure(bg=COLOURS["bg"], fg=COLOURS["muted"])
+        self.paint_tab_row(self.tab_buttons, chosen, hover)
 
     def style_title_bar(self, win, caption=BANNER_RED, text="#f0e6d2", border="#2b0a0a"):
         """The window's own title bar in red with cream lettering (Windows 11; Windows 10 only gets its dark mode).
@@ -7085,6 +7097,10 @@ class Window:
             style.configure("TLabel", background=CARD, foreground=TEXT)
             style.configure("Outer.TFrame", background=BG)
             style.configure("Outer.TLabel", background=BG, foreground=TEXT)
+            style.configure("Banner.TFrame", background=BANNER_RED)
+            style.configure("Banner.TLabel", background=BANNER_RED, foreground=TEXT)
+            style.configure("Info.TFrame", background=PANEL)
+            style.configure("Info.TLabel", background=PANEL, foreground=TEXT)
             style.configure("TLabelframe", background=CARD, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD)
             style.configure("TLabelframe.Label", background=CARD, foreground=GOLD, font=(face or "TkDefaultFont", 11, "bold"))
             style.configure("TNotebook", background=BG, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD,
@@ -7589,7 +7605,7 @@ class Window:
         What it finds is said at the bottom of the window."""
         self.update_button = self.ttk.Button(bar, text="Check for updates", command=self.update_clicked)
         self.update_button.pack(side="right")
-        self.ttk.Label(bar, text="v%s" % VERSION, foreground="#8f8878", style="Outer.TLabel").pack(side="right", padx=(10, 8))
+        self.ttk.Label(bar, text="v%s" % VERSION, style="Banner.TLabel").pack(side="right", padx=(10, 8))
         self.update_found, self.update_busy = None, False
         self.update_events = queue.Queue()
 
