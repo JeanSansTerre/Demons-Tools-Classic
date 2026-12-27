@@ -40,7 +40,11 @@
 #define FN_CAPSULE      0x000A1850u   /* the same: two caps and a cylinder */
 #define FN_OUTLINE      0x000AB230u   /* (mesh, view): the mesh's lines */
 #define FN_SET_STATE    0x000B80A0u   /* (STATE_..., value): for the draws after it, until it is set again */
-#define FN_RAY          0x00012280u   /* (world, ray, result): the nearest thing in its way */
+/* (world, ray, result): the nearest thing in the ray's way. The game goes there by a jump at 0x12280, which `find` can't
+ * give in a form to call: the jump is only carried out by the code that called it. So this is where it leads, and RAY_TOC
+ * is what the jump adds to r2. */
+#define FN_RAY          0x011BB590u
+#define RAY_TOC         0x1EB6Cu
 #define FN_DRAW_USER    0x00CF8CB8u   /* (view, kind, first vertex, last, indices, their address, 0, vertices, stride) */
 
 #define DRAWER_VIEW     0x08u
@@ -1184,7 +1188,11 @@ static float ray(des_plugin_ctx* ctx, uint32_t world, vec a, vec b)
     wrf(out + 0x10, 1.0f);
     wr(out + 0x14, 0xFFFFFFFFu);
     wr(out + 0x20, 0xFFFFFFFFu);
+    uint64_t* const r = s_api->gpr(ctx);
+    const uint64_t toc = r[2];
+    r[2] = toc + RAY_TOC;
     call_game(ctx, s_ray, world, in, out);
+    r[2] = toc;
     s_rays++;
     const float part = rdf(out + 0x10);
     if (!rd(out + 0x44) || !(part >= 0.0f && part <= 1.0f)) return 1.0f;
