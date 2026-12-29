@@ -3,6 +3,7 @@
 Demon's Tools Classic now works like Hunter's Practice Tool and Tools of P, so that you find the same things in the same places.
 
 **Changed**
+- A smaller window, packed tighter, with a large icon and title at the top like the other two tools.
 - What you tick stays ticked when the game closes, until you close the app. Freeze game is the exception.
 - No clip: the right trigger goes up and the left trigger goes down. The right stick only moves the camera. The game still reads the triggers, so your character may attack while you fly.
 - Hotkeys: click a key to change it. All the hotkeys of the Cheats tab are on one page.

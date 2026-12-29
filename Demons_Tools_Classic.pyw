@@ -88,6 +88,14 @@ LOG_PATH = os.path.join(APP_DIR, "soulbrandt_cheats.log")
 SETTINGS_PATH = os.path.join(APP_DIR, "soulbrandt_cheats_settings.json")
 SPOTS_PATH = os.path.join(APP_DIR, "demons_tools_spots.json")
 GAME_EXE = "Soulbrandt.exe"
+TITLE_FONTS = ("Cormorant Garamond SemiBold", "Cormorant Garamond")      # the title's font, the same in the two other tools (header/OFL.txt)
+
+
+def header_file(name):
+    """A picture or font of the window's header, or None when it did not come along."""
+    return next((p for p in (os.path.join(d, "header", name) for d in (APP_DIR, BUNDLE_DIR)) if os.path.isfile(p)), None)
+
+
 LINKS = {   # what the top of the window says
     "closed": ("Game not running", "#e0584f"),
     "starting": ("Soulbrandt is open, waiting for the game to load", "#e0a040"),
@@ -5786,7 +5794,7 @@ class Engine:
                 self.attacks.game_closed()
                 self.say("The game was closed. What you ticked stays ticked.")
             self.console_ok, self.console_error, self.next_console = False, None, 0.0
-            self.info = ("The window will attach once the game has loaded" if self.link == "starting"
+            self.info = ("It attaches once the game has loaded" if self.link == "starting"
                          else "Press Start game. Cheats can already be ticked.")
             return
         if before != "attached":
@@ -6540,21 +6548,38 @@ class Window:
         root.title("Demon's Tools Classic")
         self.apply_style()
         root.resizable(False, False)
-        outer = ttk.Frame(root, padding=10, style="Outer.TFrame")
+        outer = ttk.Frame(root, padding=(10, 6), style="Outer.TFrame")
         outer.grid()
 
-        # the top: connection, version and updates, then the buttons for the game as a whole
+        # the top, like Tools of P: a large icon and title with the connection under it, version and updates at the right
         head = ttk.Frame(outer, style="Outer.TFrame")
         head.grid(row=0, column=0, sticky="ew")
+        head.columnconfigure(1, weight=1)
+        scale = root.winfo_fpixels("1i") / 96 if self.title_font else 1
+        try:
+            size = min((36, 45, 54, 72), key=lambda n: abs(n - 36 * scale))
+            self.header_icon = tk.PhotoImage(file=header_file("icon%d.png" % size))
+            tk.Label(head, image=self.header_icon, bg=COLOURS["bg"], bd=0).grid(row=0, column=0, rowspan=2, padx=(0, 10))
+        except Exception as e:
+            log("header icon not shown: %s" % e)
+        title = tk.Label(head, text="Demon's Tools Classic", bg=COLOURS["bg"], fg=COLOURS["gold"], bd=0, padx=0, pady=0)
+        if self.title_font:
+            title.configure(font=(self.title_font, -round(25 * scale)))          # below 0: pixels
+        title.grid(row=0, column=1, sticky="w")
+        updates = ttk.Frame(head, style="Outer.TFrame")
+        updates.grid(row=0, column=2, sticky="e")
+        self.build_updater(updates)
+        state = ttk.Frame(head, style="Outer.TFrame")
+        state.grid(row=1, column=1, columnspan=2, sticky="w")
         self.link = tk.StringVar(value=LINKS[engine.link][0])
-        self.link_label = ttk.Label(head, textvariable=self.link, foreground=LINKS[engine.link][1], style="Outer.TLabel")
-        self.link_label.pack(side="left")
-        self.build_updater(head)
+        self.link_label = ttk.Label(state, textvariable=self.link, foreground=LINKS[engine.link][1], style="Outer.TLabel")
+        self.link_label.pack(side="left", padx=(0, 10))
         self.info = tk.StringVar(value=engine.info)
-        ttk.Label(outer, textvariable=self.info, wraplength=600, foreground=COLOURS["muted"], style="Outer.TLabel").grid(
-            row=1, column=0, sticky="w", pady=(2, 0))
+        self.info_label = ttk.Label(state, textvariable=self.info, wraplength=300, foreground=COLOURS["muted"], style="Outer.TLabel")
+        self.info_label.pack(side="left")
+        self.head = head
         bar = ttk.Frame(outer, style="Outer.TFrame")
-        bar.grid(row=2, column=0, sticky="ew", pady=(8, 10))
+        bar.grid(row=2, column=0, sticky="ew", pady=(6, 4))
         ttk.Button(bar, text="Start game", command=self.start).pack(side="left", padx=(0, 6))
         self.action_button(bar, "to_title", width=None).pack(side="left", padx=(0, 6))
         self.on_top = tk.BooleanVar(value=bool(self.settings.get("on_top")))
@@ -6577,7 +6602,7 @@ class Window:
             pass
         self.tabs = {}
         for name in TABS:
-            frame = ttk.Frame(book, padding=8)
+            frame = ttk.Frame(book, padding=(8, 6))
             frame.columnconfigure(0, weight=1)               # the boxes fill the tab's width
             book.add(frame, text=name)
             self.tabs[name] = frame
@@ -6599,14 +6624,14 @@ class Window:
         self.tab_buttons = {}
         for index, name in enumerate(TABS):
             self.tab_buttons[name] = self.tab_button(
-                tab_bar, name, lambda i=index: book.select(i), lambda hover=None: self.paint_tabs(book, hover), COLOURS["bg"], 11, 5)
+                tab_bar, name, lambda i=index: book.select(i), lambda hover=None: self.paint_tabs(book, hover), COLOURS["bg"], 9, 3)
         book.bind("<<NotebookTabChanged>>", lambda e: self.paint_tabs(book))
         self.paint_tabs(book)
 
         self.message = tk.StringVar(value="")                # the bottom: what just happened
         ttk.Label(outer, textvariable=self.message, wraplength=600, justify="left",
                   foreground="#8a8a8a", style="Outer.TLabel").grid(
-            row=4, column=0, sticky="w", pady=(8, 0))
+            row=4, column=0, sticky="w", pady=(4, 0))
         root.bind_all("<FocusIn>", self.focus_moved, add="+")
         root.bind_all("<FocusOut>", self.focus_moved, add="+")
         root.bind_all("<Button-1>", self.clicked, add="+")
@@ -6684,10 +6709,18 @@ class Window:
             ttk.Button(parent, text=label, width=28, command=lambda a=action: self.send("action", (a,))).grid(
                 row=row, column=0, columnspan=3, sticky="w", pady=pady)
 
-    def box(self, parent, title, top=10):
-        """A framed group with a heading, as wide as its column, below what is already there."""
-        box = self.ttk.LabelFrame(parent, text=title, padding=6)
-        box.pack(fill="x", pady=(top if parent.pack_slaves() else 0, 0))
+    def box(self, parent, title, top=8):
+        """A group: its heading with a line after it, as wide as its column, below what is already there. No frame, so that
+        it takes little room, like the two other tools."""
+        ttk = self.ttk
+        group = ttk.Frame(parent)
+        group.pack(fill="x", pady=(top if parent.pack_slaves() else 0, 0))
+        head = ttk.Frame(group)
+        head.pack(fill="x", pady=(0, 2))
+        ttk.Label(head, text=title, style="Heading.TLabel").pack(side="left")
+        ttk.Frame(head, height=1, style="Line.TFrame").pack(side="left", fill="x", expand=True, padx=(8, 0), pady=(3, 0))
+        box = ttk.Frame(group)
+        box.pack(fill="x")
         return box
 
     def two_columns(self, frame):
@@ -6696,7 +6729,7 @@ class Window:
         for place in (0, 1):
             frame.columnconfigure(place, weight=1, uniform="half")
             columns.append(self.ttk.Frame(frame))
-            columns[-1].grid(row=0, column=place, sticky="new", padx=(10 * place, 0))
+            columns[-1].grid(row=0, column=place, sticky="new", padx=(14 * place, 0))
         return columns
 
     def ticks(self, parent, actions, columns=1, texts={}):
@@ -6729,8 +6762,8 @@ class Window:
         self.note(frame, "Click a key to change it, then press the new one. Esc cancels, Backspace or Delete clears it.", 660).grid(
             row=1, column=0, sticky="w", pady=(4, 0))
         bar = ttk.Frame(frame)
-        bar.grid(row=2, column=0, sticky="w", pady=(8, 0))
-        stack = ttk.Frame(frame, padding=(0, 8, 0, 0))
+        bar.grid(row=2, column=0, sticky="w", pady=(4, 0))
+        stack = ttk.Frame(frame, padding=(0, 6, 0, 0))
         stack.grid(row=3, column=0, sticky="nsew")
         groups = [g for g in KEY_PAGES if any(grp == g for _, _, grp, _ in ACTIONS)]
         self.key_pages, self.key_tab_buttons = {}, {}
@@ -6742,8 +6775,8 @@ class Window:
             for index, action in enumerate(actions):
                 line, side = index % lines, 2 * (index // lines)
                 ttk.Label(page, text=self.labels[action], width=23).grid(row=line, column=side, sticky="w", padx=(20 if side else 0, 0))
-                ttk.Button(page, textvariable=self.key_labels[action], width=14, takefocus=False,
-                           command=lambda a=action: self.send("capture", a)).grid(row=line, column=side + 1, pady=1)
+                ttk.Button(page, textvariable=self.key_labels[action], width=14, takefocus=False, style="Key.TButton",
+                           command=lambda a=action: self.send("capture", a)).grid(row=line, column=side + 1, pady=(0, 1))
             self.key_pages[group] = page
         for group in groups:
             self.key_tab_buttons[group] = self.tab_button(
@@ -6796,10 +6829,10 @@ class Window:
         self.ticks(self.box(left, "Enemies"), ("ai_off",))
         box = self.box(right, "Movement and speed")
         self.action_row(box, 0, "noclip")
-        self.note(box, "Left stick to fly, right trigger up, left trigger down.", 280).grid(row=1, column=0, sticky="w", pady=(0, 6))
+        self.note(box, "Left stick to fly, right trigger up, left trigger down.", 300).grid(row=1, column=0, sticky="w", pady=(0, 2))
         for line, action in enumerate(("speed", "my_speed", "enemy_speed", "freeze"), 2):
             self.action_row(box, line, action, pady=1)
-        self.ticks(self.box(right, "Status immunity"), ["no_" + name for name in AILMENTS],
+        self.ticks(self.box(right, "Status immunity"), ["no_" + name for name in AILMENTS], columns=3,
                    texts={"no_" + name: name.capitalize() for name in AILMENTS})
         self.build_new_game(self.box(right, "New game"))
 
@@ -6862,10 +6895,10 @@ class Window:
         page = ttk.Frame(frame)
         page.grid(row=0, column=0, sticky="ew")
         box = self.box(page, "Locked-on target")
-        box.columnconfigure(0, weight=1)
+        box.columnconfigure(1, weight=1)                 # each bar beside its number, so the tab stays short
         self.main_text = tk.StringVar(value="Not locked on")
         top = ttk.Frame(box)
-        top.grid(row=0, column=0, sticky="ew")
+        top.grid(row=0, column=0, columnspan=2, sticky="ew")
         ttk.Label(top, textvariable=self.main_text).pack(side="left", padx=(0, 16))
         self.main_fx = {}
         for name in dict.fromkeys(TARGET_STATUS.values()):
@@ -6875,12 +6908,13 @@ class Window:
         self.main_bars = {}
         for row, name in enumerate(TARGET_BARS):
             label = tk.StringVar(value=name)
-            ttk.Label(box, textvariable=label).grid(row=1 + 2 * row, column=0, sticky="w", pady=(4, 0))
+            ttk.Label(box, textvariable=label, width=60 if name == "Poise" else 26).grid(
+                row=1 + row, column=0, columnspan=2 if name == "Poise" else 1, sticky="w")
             if name == "Poise":         # text only
                 self.main_bars[name] = (label, None, None)
                 continue
             bar = tk.Canvas(box, width=BAR_WIDTH, height=12, bg="#2b2b2b", highlightthickness=0)
-            bar.grid(row=2 + 2 * row, column=0, sticky="ew")          # stretches with the window
+            bar.grid(row=1 + row, column=1, sticky="ew")          # stretches with the window
             fill = bar.create_rectangle(0, 0, 0, 12, width=0, fill=BAR_COLOURS[name])
             self.main_bars[name] = (label, bar, fill)
         self.target_window = None
@@ -6962,8 +6996,9 @@ class Window:
         ttk.Label(row, textvariable=self.destination, foreground=COLOURS["gold"]).pack(side="left")
         self.note(frame, "Or double-click a place. Boss and story progress stay as they are.").grid(
             row=2, column=0, sticky="w", pady=(4, 0))
-        box = ttk.LabelFrame(frame, text=OWN_SPOTS, padding=6)
-        box.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        page = ttk.Frame(frame)
+        page.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        box = self.box(page, OWN_SPOTS)
         self.spot_name = tk.StringVar(value="")
         ttk.Entry(box, textvariable=self.spot_name, width=34).grid(row=0, column=0, padx=(0, 6))
         ttk.Button(box, text="Save here", width=10,
@@ -7007,7 +7042,7 @@ class Window:
         self.kinds = PickList(tk, ttk, left, self.kind, height=16, width=22, on_pick=self.kind_chosen, scroll=False)
         self.kinds.frame.pack(anchor="w", pady=(6, 0))
         self.kinds.configure(values=[name for name, _ in KIND_NAMES])
-        self.weapon_box = PickList(tk, ttk, right, self.weapon, height=21, width=40, on_pick=self.weapon_chosen)
+        self.weapon_box = PickList(tk, ttk, right, self.weapon, height=19, width=40, on_pick=self.weapon_chosen)
         self.weapon_box.frame.pack(anchor="w")
         self.weapon_box.configure(values=list(self.catalogs["Weapon"]))
         low = ttk.Frame(frame)
@@ -7046,8 +7081,7 @@ class Window:
             box = self.box(page, title)
             for action in actions:
                 self.action_button(box, action, width=17).pack(side="left", padx=(0, 6))
-        self.note(page, "Opens the game's own menu, wherever you are. Close it with the controller, as usual.\n"
-                        "Everything a merchant ever sells is there from the start.").pack(anchor="w", pady=(8, 0))
+        self.note(page, "Opens the game's own menu, wherever you are, with everything a merchant ever sells.").pack(anchor="w", pady=(6, 0))
 
     def build_world(self, frame):
         tk, ttk = self.tk, self.ttk
@@ -7244,9 +7278,10 @@ class Window:
                 families = set(tkfont.families())
                 face = next((f for f in ("Segoe UI", "Tahoma", "Verdana", "Arial") if f in families), None)
                 if face:
-                    self.tab_font, self.title_font = (face, 10), (face, 14)
+                    self.tab_font = (face, 10)                   # the tabs stay a little bigger
+                    self.title_font = next((f for f in TITLE_FONTS if f in families), face)
                     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
-                        tkfont.nametofont(name).configure(family=face, size=10)
+                        tkfont.nametofont(name).configure(family=face, size=9)          # as in the two other tools
             except Exception:
                 face = None
             c = COLOURS
@@ -7261,12 +7296,13 @@ class Window:
             style.configure("Outer.TLabel", background=BG, foreground=TEXT)
             style.configure("Info.TFrame", background=PANEL)
             style.configure("Info.TLabel", background=PANEL, foreground=TEXT)
-            style.configure("TLabelframe", background=CARD, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD)
-            style.configure("TLabelframe.Label", background=CARD, foreground=GOLD, font=(face or "TkDefaultFont", 11, "bold"))
+            style.configure("Line.TFrame", background=LINE)
+            style.configure("Heading.TLabel", background=CARD, foreground=GOLD, font=(face or "TkDefaultFont", 10, "bold"))
             style.configure("TNotebook", background=BG, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD,
                             borderwidth=1, tabmargins=(0, 0, 0, 0))
             style.configure("TButton", background=PANEL, foreground=TEXT, bordercolor=LINE, lightcolor=PANEL,
-                            darkcolor=PANEL, padding=(8, 3))
+                            darkcolor=PANEL, padding=(8, 2))
+            style.configure("Key.TButton", padding=(4, 0))
             style.map("TButton", background=[("pressed", "#6e1a1a"), ("active", RED)],
                       lightcolor=[("pressed", "#6e1a1a"), ("active", RED)], darkcolor=[("pressed", "#6e1a1a"), ("active", RED)],
                       foreground=[("active", "#ffffff")])
@@ -7291,7 +7327,7 @@ class Window:
                                    ("*TCombobox*Listbox.selectForeground", "#ffffff"), ("*Canvas.background", CARD)):
                 root.option_add(pattern, value)
             if face:
-                root.option_add("*Listbox.font", (face, 10))
+                root.option_add("*Listbox.font", (face, 9))
         except Exception as e:
             log("style not applied: %s" % e)
 
@@ -7575,7 +7611,7 @@ class Window:
         box = ttk.Frame(win, padding=8)
         box.grid()
         self.target_text = tk.StringVar(value="Not locked on")
-        ttk.Label(box, textvariable=self.target_text, width=30, justify="left").grid(
+        ttk.Label(box, textvariable=self.target_text, width=30, justify="left", font=("Segoe UI", 10)).grid(
             row=0, column=0, sticky="w")
         row = ttk.Frame(box)
         row.grid(row=20, column=0, sticky="w", pady=(6, 0))
@@ -7588,7 +7624,7 @@ class Window:
         self.target_bars = {}
         for row, name in enumerate(TARGET_BARS, start=1):
             label = tk.StringVar(value=name)
-            ttk.Label(box, textvariable=label, width=30).grid(row=2 * row - 1, column=0, sticky="w", pady=(4, 0))
+            ttk.Label(box, textvariable=label, width=30, font=("Segoe UI", 10)).grid(row=2 * row - 1, column=0, sticky="w", pady=(4, 0))
             if name == "Poise":         # text only
                 self.target_bars[name] = (label, None, None)
                 continue
@@ -7756,6 +7792,9 @@ class Window:
         text, colour = LINKS[engine.link]
         self.link.set("\u25cf " + text)
         self.link_label.configure(foreground=colour)
+        room = self.head.winfo_width() - self.link_label.winfo_reqwidth()       # a long message wraps, the window stays as wide
+        if room > 300:
+            self.info_label.configure(wraplength=room - 100)
         while not engine.messages.empty():
             self.message.set(engine.messages.get())
         self.root.after(100, self.refresh)
@@ -7898,6 +7937,11 @@ def main():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DemonsToolsClassic")
     except (AttributeError, OSError):
         pass
+    if header_file("CormorantGaramond_600SemiBold.ttf"):
+        try:    # for this program only: nothing is installed
+            ctypes.windll.gdi32.AddFontResourceExW(header_file("CormorantGaramond_600SemiBold.ttf"), 0x10, None)
+        except (AttributeError, OSError):
+            pass
     root = tk.Tk()
     if os.path.isfile(ICON_PATH):
         try:
