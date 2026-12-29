@@ -4,7 +4,7 @@
 Double-click this file, then press "Start game" (it replaces start-soulbrandt-debug.bat).
 The window attaches to the game by itself, whichever of the two is opened first. Offline only.
 Cheats can be ticked at any time; they take effect once they can.
-Hotkeys work while the game has the focus and can be changed in the window.
+Hotkeys work whatever window is in front, and can be changed in the window.
 """
 import json
 import os
@@ -554,7 +554,7 @@ class Extras:
     def status(self):
         names = [n for n, on in (("stamina", self.refill[STAMINA]), ("MP", self.refill[MP]),
                                  ("others' AI off", self.others["ai"]),
-                                 ("one hit kills", self.others["kill"])) if on]
+                                 ("one-shot kill", self.others["kill"])) if on]
         return ", ".join(names) or "none"
 
 
@@ -583,7 +583,20 @@ class Position:
 
     def __init__(self, mem, require_offline):
         self.mem, self.require_offline = mem, require_offline
-        self.saved = None
+        self.saved = self.from_settings(load_settings().get("position"))
+
+    @staticmethod
+    def from_settings(value):
+        """The position kept from the last run: (area, three words, HP, MP, stamina), or None."""
+        try:
+            area, pos, hp, mp, stamina = value
+            words = [area, *pos, hp, mp, stamina]
+            if len(pos) == 3 and all(type(w) is int and 0 <= w <= 0xFFFFFFFF for w in words) and all(
+                    math.isfinite(as_float(w)) and abs(as_float(w)) < 1e6 for w in pos) and hp > 0:
+                return area, list(pos), hp, mp, stamina
+        except (TypeError, ValueError):
+            pass
+        return None
 
     def _player(self):
         self.require_offline()
@@ -1080,8 +1093,9 @@ def saved_noclip_speed():
 
 class NoClip:
     """Free fly through everything, steered with the controller. The left stick moves you the way the camera looks
-    (as the stick does when you walk: forward goes where the camera points, left goes to its left); the RIGHT stick
-    pushed up rises and pushed down sinks. The triggers are not used: the game would still read them as attacks.
+    (as the stick does when you walk: forward goes where the camera points, left goes to its left); the right trigger
+    rises and the left one sinks, as in Hunter's Practice Tool and Tools of P. The game still reads the triggers too, so
+    your character may attack on the way.
     Your position and your speed are written many times a second, so walls and floors do not stop you and gravity
     is off while it is on. Switching it off lands you: you sink slowly until the game says you stand on something."""
     SPEED_RANGE = (2.0, 60.0)
@@ -1142,7 +1156,7 @@ class NoClip:
         self.want, self.landing = True, None
         self.forget()
         self.fine_timer(True)
-        return ("No clip ON (%g m/s): left stick moves where the camera looks, right stick up/down rises and sinks"
+        return ("No clip ON (%g m/s): left stick moves where the camera looks, right trigger rises, left trigger sinks"
                 % self.speed)
 
     def off(self):
@@ -1234,7 +1248,7 @@ class NoClip:
         if reading is None:
             self.off()
             raise Refused("No clip switched off: no Xbox-style controller found")
-        lx, ly, _, ry, _, _ = reading
+        lx, ly, _, _, down, up = reading
         here = floats_at(self.mem, proxy + POS, 3)
         if not all(math.isfinite(v) and abs(v) < 1e6 for v in here):
             self.pos = None
@@ -1257,7 +1271,7 @@ class NoClip:
         dx, dz = self.direction(self.motion, lx, ly)
         self.pos[0] += dx * self.speed * dt
         self.pos[2] += dz * self.speed * dt
-        self.pos[1] += ry * self.speed * self.VERTICAL * dt
+        self.pos[1] += (up - down) * self.speed * self.VERTICAL * dt
         packed = struct.pack(">3f", *self.pos)
         for start in POS_COPIES:
             self.mem.write(proxy + start, packed)
@@ -5229,7 +5243,7 @@ class EnemyAttacks:
 
     def toggle(self):
         self.ask(self.OFF if self.on() else self.LAST)
-        return "Repeat last attack %s%s" % ("ON" if self.on() else "OFF", self.later())
+        return "Repeat last action %s%s" % ("ON" if self.on() else "OFF", self.later())
 
     def pick_next(self):
         """It chooses again by itself, and the attack it does then is the one it repeats."""
@@ -5276,6 +5290,13 @@ class EnemyAttacks:
         if now and told["state"] == 3:
             return "It can't do this attack right now. It tries again after another one."
         return "Last attack: %s" % attacks.get(told["last"], "none yet")
+
+    def game_closed(self):
+        """An attack from the list belongs to that run of the game. Repeating the last one goes on in the next run."""
+        if self.mode == self.CHOSEN:
+            self.ask(self.OFF)
+        elif self.mode == self.NEXT:
+            self.ask(self.LAST)
 
     def off(self):
         if self.mode != self.OFF:
@@ -5519,19 +5540,23 @@ ACTIONS = (
     ("no_bleed", "Immune to bleed", "Cheats", ""),
     ("all_death", "All: no death", "Cheats", ""),
     ("all_damage", "All: no damage", "Cheats", ""),
-    ("ai_off", "AI off", "Cheats", ""),
-    ("one_hit", "One hit kills", "Cheats", ""),
-    ("noclip", "No clip", "Movement", ""),
-    ("freeze", "Freeze game", "Movement", ""),
-    ("speed", "Game speed", "Movement", ""),
-    ("speed_up", "Faster", "Movement", ""),
-    ("speed_down", "Slower", "Movement", ""),
-    ("my_speed", "Player speed", "Movement", ""),
-    ("my_speed_up", "Player faster", "Movement", ""),
-    ("my_speed_down", "Player slower", "Movement", ""),
-    ("enemy_speed", "Enemy speed", "Movement", ""),
-    ("enemy_speed_up", "Enemies faster", "Movement", ""),
-    ("enemy_speed_down", "Enemies slower", "Movement", ""),
+    ("ai_off", "Disable AI", "Cheats", ""),
+    ("one_hit", "One-shot kill", "Cheats", ""),
+    ("noclip", "No clip", "Cheats", ""),
+    ("freeze", "Freeze game", "Cheats", ""),
+    ("speed", "Game speed", "Cheats", ""),
+    ("speed_up", "Faster", "Cheats", ""),
+    ("speed_down", "Slower", "Cheats", ""),
+    ("my_speed", "Player speed", "Cheats", ""),
+    ("my_speed_up", "Player faster", "Cheats", ""),
+    ("my_speed_down", "Player slower", "Cheats", ""),
+    ("enemy_speed", "Enemy speed", "Cheats", ""),
+    ("enemy_speed_up", "Enemies faster", "Cheats", ""),
+    ("enemy_speed_down", "Enemies slower", "Cheats", ""),
+    ("new_items", "Spawn weapon at start", "Cheats", ""),
+    ("new_ng", "NG+5 on new game", "Cheats", ""),
+    ("start_pbwt", "All Pure Black at start", "Cheats", ""),
+    ("start_pwwt", "All Pure White at start", "Cheats", ""),
     ("hp_low", "CRR", "Player", ""),
     ("hp_full", "Full HP", "Player", ""),
     ("body_form", "Body form", "Player", ""),
@@ -5543,15 +5568,11 @@ ACTIONS = (
     ("load_pos", "Load position", "Player", ""),
     ("tgt_kill", "Kill locked-on enemy", "Enemies", ""),
     ("tgt_freeze", "Freeze locked-on enemy", "Enemies", ""),
-    ("atk_repeat", "Repeat last attack", "Enemies", ""),
+    ("atk_repeat", "Repeat last action", "Enemies", ""),
     ("atk_pick", "Pick next attack", "Enemies", ""),
     ("atk_next", "Attack list: next one", "Enemies", ""),
     ("all_pbwt", "All Pure Black", "World", ""),
     ("all_pwwt", "All Pure White", "World", ""),
-    ("new_items", "Spawn weapon at start", "World", ""),
-    ("new_ng", "NG+5 on new game", "World", ""),
-    ("start_pbwt", "All Pure Black at start", "World", ""),
-    ("start_pwwt", "All Pure White at start", "World", ""),
     ("phalanx_door", "Open Phalanx door", "World", ""),
     ("idol_priest", "Kill Fool's Idol dregling", "World", ""),
     ("skip_tutorial", "Skip tutorial", "World", ""),
@@ -5585,7 +5606,7 @@ ACTIONS = (
 )
 # The tabs are named and ordered like those of Hunter's Practice Tool and Tools of P.
 TABS = ("Cheats", "Player", "Enemies", "World", "Warps", "Items", "Menus", "Debug", "Hotkeys", "Settings")
-KEY_PAGES = TABS[:1] + ("Movement",) + TABS[1:] + ("Game",)    # Movement: the rest of Cheats, so that no page is too long
+KEY_PAGES = TABS + ("Game",)
 IN_LEVEL_ONLY = ("repair_right", "break_right", "repair_left", "break_left", "hp_low", "hp_full", "save_pos", "load_pos", "to_title",
                   "body_form", "skip_tutorial",
                   "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill",
@@ -5636,13 +5657,32 @@ class Keyboard:
         return [combo_name(mods, vk) for vk in sorted(new)]
 
 
+def front_process():
+    """The process id of the window in front (0 when there is none, or not on Windows)."""
+    try:
+        import ctypes
+        user, pid = ctypes.windll.user32, ctypes.c_ulong(0)
+        user.GetForegroundWindow.restype = ctypes.c_void_p
+        user.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        user.GetWindowThreadProcessId(user.GetForegroundWindow(), ctypes.byref(pid))
+        return pid.value
+    except (AttributeError, OSError):
+        return 0
+
+
+def types_text(combo):
+    """Would this key change the text box you are typing in? (Not with Ctrl or Alt, and not F1 to F12.)"""
+    *mods, key = re.split(r"\+(?=.)", combo)          # "Num+" ends with one
+    return not {"Ctrl", "Alt"} & set(mods) and not re.fullmatch(r"F\d+", key)
+
+
 # ---------------------------------------------------------------- engine
 
 class Engine:
     """Everything that touches the game. Runs on its own thread, away from the window."""
 
-    def __init__(self, mem, require_offline, key_state):
-        self.mem, self.require_offline = mem, require_offline
+    def __init__(self, mem, require_offline, key_state, front=front_process):
+        self.mem, self.require_offline, self.front = mem, require_offline, front
         self.position = Position(mem, require_offline)
         self.stat_editor = Stats(mem, require_offline)
         self.stats, self.next_stats = None, 0.0    # what the Stats tab shows
@@ -5661,6 +5701,8 @@ class Engine:
         self.keyboard = Keyboard(key_state)
         self.keys = load_keys()
         self.hotkeys_on = True
+        self.only_in_game = bool(load_settings().get("hotkeys_only_in_game"))
+        self.typing = False            # the window says so: a text box of ours has the focus
         self.capturing = None          # action waiting for its new hotkey
         self.commands = queue.Queue()  # from the window
         self.messages = queue.Queue()  # to the window
@@ -5669,7 +5711,9 @@ class Engine:
         self.next_cheats = self.next_others = self.next_check = self.next_items = self.next_speeds = 0.0
 
     def reset(self):
-        """Everything off, without touching the game (used when it has been closed)."""
+        """Start again, without touching the game (used when it has been closed). What was ticked stays ticked, for the
+        next time the game runs, except Freeze game: the game would not get past its start."""
+        ticked = self.ticks() if hasattr(self, "cheats") else None
         self.cheats = Cheats(self.mem, self.require_offline)
         self.extras = Extras(self.mem, self.require_offline)
         self.target = Target(self.mem, self.require_offline)
@@ -5688,6 +5732,8 @@ class Engine:
         self.infinite = InfiniteItems(self.mem, self.require_offline)
         self.durability = Durability(self.mem, self.require_offline)
         self.immunity = Immunity(self.mem, self.require_offline)
+        if hasattr(self, "noclip"):
+            self.noclip.fine_timer(False)
         self.noclip = NoClip(self.mem, self.require_offline,
                              speed=self.noclip.speed if hasattr(self, "noclip") else saved_noclip_speed())
         old_items, old_level = getattr(self, "new_items", None), getattr(self, "start_tendency", None)
@@ -5703,6 +5749,30 @@ class Engine:
             self.new_items.items, self.new_items.armed = old_items.items, old_items.armed
         if old_level:
             self.start_tendency.level = old_level.level
+        if ticked:
+            self.tick_again(ticked)
+
+    def ticks(self):
+        """What is ticked: the tables of switches, then the parts that have a single one."""
+        return ([dict(table) for table in self.tables()], [s.on for s in self.speeds.values()],
+                [part.want for part in self.singles()])
+
+    def tables(self):
+        return (self.cheats.you, self.cheats.all, self.extras.refill, self.extras.others, self.target.want,
+                self.no_roll.want, self.immunity.want)
+
+    def singles(self):
+        return self.infinite, self.durability, self.noclip
+
+    def tick_again(self, ticked):
+        tables, speeds, singles = ticked
+        for table, before in zip(self.tables(), tables):
+            table.update(before)
+        for speed, on in zip(self.speeds.values(), speeds):
+            speed.on = on
+        for part, on in zip(self.singles(), singles):
+            part.want = on
+        self.noclip.fine_timer(self.noclip.want)
 
     def watch(self, now):
         """Keep track of whether the game is there, in the menu as well as in a level."""
@@ -5713,9 +5783,8 @@ class Engine:
         if self.link != "attached":
             if before == "attached":
                 self.reset()
-                self.hitboxes.off()
-                self.attacks.off()
-                self.say("The game was closed: everything is switched off")
+                self.attacks.game_closed()
+                self.say("The game was closed. What you ticked stays ticked.")
             self.console_ok, self.console_error, self.next_console = False, None, 0.0
             self.info = ("The window will attach once the game has loaded" if self.link == "starting"
                          else "Press Start game. Cheats can already be ticked.")
@@ -5997,7 +6066,7 @@ class Engine:
         for combo in self.keyboard.pressed():
             if self.capturing:
                 self.assign(self.capturing, combo)
-            elif self.hotkeys_on:
+            elif self.hotkeys_on and self.listening(combo):
                 for action, key in list(self.keys.items()):
                     if key == combo:
                         self.run_action(action)
@@ -6021,6 +6090,13 @@ class Engine:
             self.next_hp = now + 0.25
             self.read_hp()
         self.maintain(now)
+
+    def listening(self, combo):
+        """Hotkeys work whatever window is in front, unless "Only in the game" is ticked: then the game or this app must be.
+        A key typed in one of our own text boxes is not a hotkey."""
+        if self.typing and types_text(combo):
+            return False
+        return not self.only_in_game or self.front() in (os.getpid(), getattr(self.mem, "pid", None))
 
     def read_hp(self):
         """Your HP and its maximum, for the Player tab (None when there is no character)."""
@@ -6205,7 +6281,7 @@ class Engine:
                 log("unexpected: %r" % e)
                 self.say("Error: %r" % e)
                 time.sleep(1.0)
-            if self.noclip.active:
+            if self.noclip.active and self.link == "attached":
                 PACER.wait(NoClip.PAUSE)
             else:
                 time.sleep(0.008 if self.speed.wanted != 1 else 0.03)
@@ -6481,10 +6557,12 @@ class Window:
         bar.grid(row=2, column=0, sticky="ew", pady=(8, 10))
         ttk.Button(bar, text="Start game", command=self.start).pack(side="left", padx=(0, 6))
         self.action_button(bar, "to_title", width=None).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="Disable all", command=lambda: self.send("all_off", None)).pack(side="left", padx=(0, 12))
-        self.on_top = tk.BooleanVar(value=False)
+        self.on_top = tk.BooleanVar(value=bool(self.settings.get("on_top")))
         ttk.Checkbutton(bar, text="Always on top", variable=self.on_top, style="Outer.TCheckbutton",
-                        command=lambda: root.attributes("-topmost", self.on_top.get())).pack(side="left")
+                        command=self.on_top_picked).pack(side="left", padx=(6, 0))
+        if self.on_top.get():
+            root.attributes("-topmost", True)
+        ttk.Button(bar, text="Disable all", command=lambda: self.send("all_off", None)).pack(side="right")
 
         holder = ttk.Frame(outer, style="Outer.TFrame")
         holder.grid(row=3, column=0, sticky="ew")
@@ -6529,6 +6607,9 @@ class Window:
         ttk.Label(outer, textvariable=self.message, wraplength=600, justify="left",
                   foreground="#8a8a8a", style="Outer.TLabel").grid(
             row=4, column=0, sticky="w", pady=(8, 0))
+        root.bind_all("<FocusIn>", self.focus_moved, add="+")
+        root.bind_all("<FocusOut>", self.focus_moved, add="+")
+        root.bind_all("<Button-1>", self.clicked, add="+")
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.pos_seen = {}
         self.place_window(root, "main_position")
@@ -6537,6 +6618,32 @@ class Window:
         self.started = True
         self.send("target_watch", True)                  # the Enemies tab shows the locked-on enemy too
         self.refresh()
+        if self.update_start.get() and getattr(sys, "frozen", False):
+            root.after(1500, lambda: self.update_busy or self.update_found or self.update_job("startup", ""))
+
+    def on_top_picked(self):
+        self.root.attributes("-topmost", self.on_top.get())
+        self.keep_setting("on_top", self.on_top.get())
+
+    def keep_setting(self, name, value):
+        self.settings[name] = value
+        save_settings(self.settings)
+
+    def focus_moved(self, event):
+        """Tells the engine when you are typing in one of our text boxes, so that those keys aren't hotkeys."""
+        try:
+            field = event.widget.winfo_class() in ("TEntry", "TSpinbox", "Entry", "Spinbox")
+        except Exception:               # a drop-down list's own window has no object
+            field = False
+        self.engine.typing = field and str(event.type) == "FocusIn"
+
+    def clicked(self, event):
+        """A click outside the text boxes leaves the one you were typing in: hotkeys work again."""
+        try:
+            if event.widget.winfo_class() in ("Frame", "Label", "TFrame", "TLabel", "TLabelframe", "TButton", "TCheckbutton"):
+                event.widget.winfo_toplevel().focus_set()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ the tabs
 
@@ -6608,34 +6715,44 @@ class Window:
         return self.ttk.Button(parent, text=text, width=width, command=lambda: self.send("action", (action,)))
 
     def build_hotkeys(self, frame):
-        """Every action with its hotkey and a 'Set key' button: the one place where keys are chosen. One small tab
-        per page (KEY_PAGES), drawn like the main tabs."""
+        """Every action with its key on a button: click it to choose another. The one place where keys are chosen. One
+        small tab per page (KEY_PAGES), drawn like the main tabs; a long page has two columns."""
         tk, ttk = self.tk, self.ttk
         top = ttk.Frame(frame)
         top.grid(row=0, column=0, sticky="w")
         self.hotkeys = tk.BooleanVar(value=True)
         ttk.Checkbutton(top, text="Hotkeys enabled", variable=self.hotkeys,
                         command=lambda: self.send("hotkeys", self.hotkeys.get())).pack(side="left", padx=(0, 16))
-        self.note(top, "Click Set key, then press the key. Esc cancels, Delete removes it.").pack(side="left")
+        self.only_in_game = tk.BooleanVar(value=self.engine.only_in_game)
+        ttk.Checkbutton(top, text="Only in the game", variable=self.only_in_game,
+                        command=self.only_in_game_picked).pack(side="left", padx=(0, 16))
+        self.note(frame, "Click a key to change it, then press the new one. Esc cancels, Backspace or Delete clears it.", 660).grid(
+            row=1, column=0, sticky="w", pady=(4, 0))
         bar = ttk.Frame(frame)
-        bar.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        bar.grid(row=2, column=0, sticky="w", pady=(8, 0))
         stack = ttk.Frame(frame, padding=(0, 8, 0, 0))
-        stack.grid(row=2, column=0, sticky="nsew")
+        stack.grid(row=3, column=0, sticky="nsew")
         groups = [g for g in KEY_PAGES if any(grp == g for _, _, grp, _ in ACTIONS)]
         self.key_pages, self.key_tab_buttons = {}, {}
         for group in groups:
             page = ttk.Frame(stack)
             page.grid(row=0, column=0, sticky="nw")
-            for line, action in enumerate(a for a, _, g, _ in ACTIONS if g == group):
-                ttk.Label(page, text=self.labels[action], width=30).grid(row=line, column=0, sticky="w")
-                ttk.Label(page, textvariable=self.key_labels[action], width=16).grid(row=line, column=1, sticky="w")
-                ttk.Button(page, text="Set key", width=8,
-                           command=lambda a=action: self.send("capture", a)).grid(row=line, column=2, pady=1)
+            actions = [a for a, _, g, _ in ACTIONS if g == group]
+            lines = (len(actions) + 1) // 2 if len(actions) > 10 else len(actions)       # top to bottom, then the next column
+            for index, action in enumerate(actions):
+                line, side = index % lines, 2 * (index // lines)
+                ttk.Label(page, text=self.labels[action], width=23).grid(row=line, column=side, sticky="w", padx=(20 if side else 0, 0))
+                ttk.Button(page, textvariable=self.key_labels[action], width=14, takefocus=False,
+                           command=lambda a=action: self.send("capture", a)).grid(row=line, column=side + 1, pady=1)
             self.key_pages[group] = page
         for group in groups:
             self.key_tab_buttons[group] = self.tab_button(
                 bar, group, lambda g=group: self.show_key_page(g), self.paint_key_tabs, COLOURS["card"], 9, 3)
         self.show_key_page(groups[0] if groups else None)
+
+    def only_in_game_picked(self):
+        self.engine.only_in_game = self.only_in_game.get()
+        self.keep_setting("hotkeys_only_in_game", self.only_in_game.get())
 
     def show_key_page(self, group):
         """Show one page only: the others are taken off the screen (a shorter page would not cover a longer one)."""
@@ -6679,11 +6796,12 @@ class Window:
         self.ticks(self.box(left, "Enemies"), ("ai_off", "one_hit"))
         box = self.box(right, "Movement and speed")
         self.action_row(box, 0, "noclip")
-        self.note(box, "Fly with the left stick, up and down with the right one.", 280).grid(row=1, column=0, sticky="w", pady=(0, 6))
+        self.note(box, "Left stick to fly, right trigger up, left trigger down.", 280).grid(row=1, column=0, sticky="w", pady=(0, 6))
         for line, action in enumerate(("speed", "my_speed", "enemy_speed", "freeze"), 2):
             self.action_row(box, line, action, pady=1)
         self.ticks(self.box(right, "Status immunity"), ["no_" + name for name in AILMENTS],
                    texts={"no_" + name: name.capitalize() for name in AILMENTS})
+        self.build_new_game(self.box(right, "New game"))
 
     def build_player(self, frame):
         tk, ttk = self.tk, self.ttk
@@ -6786,7 +6904,7 @@ class Window:
         ttk.Checkbutton(hp, text=self.labels["tgt_freeze"], variable=self.checks["tgt_freeze"],
                         command=lambda: self.send("action", ("tgt_freeze",))).pack(side="right")
 
-        box = self.box(page, "Repeat attack")
+        box = self.box(page, "Repeat last action")
         box.columnconfigure(1, weight=1)
         self.action_row(box, 0, "atk_repeat")
         self.action_button(box, "atk_pick", width=16).grid(row=0, column=2, sticky="e")
@@ -6951,7 +7069,6 @@ class Window:
         self.action_button(both, "all_pwwt", width=16).pack(pady=(4, 0))
         self.note(box, "Set it in the Nexus: a world takes it when you next enter.").grid(
             row=len(WORLDS), column=0, columnspan=4, sticky="w", pady=(4, 0))
-        self.build_new_game(self.box(page, "New game"))
         box = self.box(page, "Shortcuts")
         for action in ("phalanx_door", "idol_priest", "skip_tutorial"):
             self.action_button(box, action, width=None).pack(side="left", padx=(0, 6))
@@ -7046,29 +7163,24 @@ class Window:
         self.sw_name = tk.StringVar(value=saved.get("name") if saved.get("name") in weapons else weapons[0])
         self.sw_infusion, self.sw_upgrade = tk.StringVar(value="None"), tk.StringVar(value="0")   # the start weapon is plain
         self.sw_filter = tk.StringVar(value="")
+        self.ticks(box, ("new_items",))
         top = ttk.Frame(box)
-        top.grid(row=0, column=0, sticky="w")
-        ttk.Label(top, text="Search weapons:").pack(side="left")
-        search = ttk.Entry(top, textvariable=self.sw_filter, width=20)
+        top.grid(row=1, column=0, sticky="w", pady=(2, 0))
+        ttk.Label(top, text="Search").pack(side="left")
+        search = ttk.Entry(top, textvariable=self.sw_filter, width=14)
         search.pack(side="left", padx=(6, 4))
         search.bind("<KeyRelease>", self.sw_filtered)
         ttk.Button(top, text="Clear", width=6, command=self.sw_cleared).pack(side="left")
-        pick = ttk.Frame(box)
-        pick.grid(row=1, column=0, sticky="w", pady=(4, 0))
-        self.checks["new_items"] = tk.BooleanVar(value=False)
-        ttk.Checkbutton(pick, text="", variable=self.checks["new_items"], width=0,
-                        command=lambda: self.send("action", ("new_items",))).pack(side="left")
-        self.sw_box = ttk.Combobox(pick, textvariable=self.sw_name, state="readonly", width=34, values=weapons, height=22)
-        self.sw_box.pack(side="left")
+        self.sw_box = ttk.Combobox(box, textvariable=self.sw_name, state="readonly", width=30, values=weapons, height=22)
+        self.sw_box.grid(row=2, column=0, sticky="ew", pady=(4, 2))
         self.sw_box.bind("<<ComboboxSelected>>", self.sw_weapon_chosen)
-        ttk.Label(pick, text=" Spawn weapon").pack(side="left")
-        for line, action in enumerate(("new_ng", "start_pbwt", "start_pwwt"), start=2):
+        for line, action in enumerate(("new_ng", "start_pbwt", "start_pwwt"), start=3):
             self.checks[action] = tk.BooleanVar(value=False)
             widget = ttk.Checkbutton(box, text=self.labels[action], variable=self.checks[action],
                                      command=lambda a=action: self.send("action", (a,)))
             widget.grid(row=line, column=0, sticky="w", pady=(2, 0))
         self.start_text = tk.StringVar(value="")
-        ttk.Label(box, textvariable=self.start_text, foreground="#8a8a8a").grid(row=5, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(box, textvariable=self.start_text, foreground="#8a8a8a").grid(row=6, column=0, sticky="w", pady=(4, 0))
         self.sw_weapon_chosen()
 
     def build_settings(self, frame):
@@ -7085,8 +7197,10 @@ class Window:
         box = self.box(page, "Updates")
         self.test_builds = tk.BooleanVar(value=bool(self.settings.get("test_builds")))
         self.test_check = ttk.Checkbutton(box, text="Get test builds", variable=self.test_builds, command=self.test_builds_picked)
+        ttk.Checkbutton(box, text="Check for updates when the app starts", variable=self.update_start,
+                        command=lambda: self.keep_setting("update_check", self.update_start.get())).pack(anchor="w")
         self.test_check.pack(anchor="w")
-        self.note(box, "Check for updates, at the top right, then also offers the newest test build.").pack(anchor="w", pady=(2, 0))
+        self.note(box, "With test builds, you are also offered changes that are not released yet.").pack(anchor="w", pady=(2, 0))
 
     def paint_tabs(self, book, hover=None):
         try:
@@ -7612,6 +7726,8 @@ class Window:
             if self.settings.get(action) != speed.chosen:
                 self.settings[action] = speed.chosen
                 save_settings(self.settings)
+        if engine.position.saved and self.settings.get("position") != list(engine.position.saved):
+            self.keep_setting("position", list(engine.position.saved))
         if self.shown_spots != engine.spots_changed:
             self.shown_spots = engine.spots_changed
             self.show_places()
@@ -7629,7 +7745,7 @@ class Window:
         for action, var in self.key_labels.items():
             if engine.capturing == action:
                 var.set("press a key...")
-                self.message.set("Press the new hotkey. Esc cancels, Delete removes it.")
+                self.message.set("Press the new hotkey. Esc cancels, Backspace or Delete clears it.")
             else:
                 var.set(engine.keys[action] or "-")
         self.info.set(engine.info)
@@ -7647,13 +7763,14 @@ class Window:
     # ------------------------------------------------------------ updates
 
     def build_updater(self, bar):
-        """The version, and a button that looks for a newer one on GitHub (only when pressed; nothing runs by itself).
-        What it finds is said at the bottom of the window."""
+        """The version, and a button that looks for a newer one on GitHub. The app also looks once when it starts, unless
+        that is unticked on the Settings tab. What it finds is said at the bottom of the window."""
         self.update_button = self.ttk.Button(bar, text="Check for updates", command=self.update_clicked)
         self.update_button.pack(side="right")
         self.ttk.Label(bar, text="v%s" % VERSION, foreground="#8f8878", style="Outer.TLabel").pack(side="right", padx=(10, 8))
         self.update_found, self.update_busy = None, False
         self.update_events = queue.Queue()
+        self.update_start = self.tk.BooleanVar(value=self.settings.get("update_check") is not False)
 
     def test_builds_picked(self):
         """Also offer the test build made after every change. What was found before the tick changed no longer counts."""
@@ -7679,19 +7796,22 @@ class Window:
         self.update_busy = True
         self.update_button.configure(state="disabled")
         self.test_check.configure(state="disabled")
-        self.message.set(text)
+        if text:
+            self.message.set(text)
         release, test_builds = self.update_found, self.test_builds.get()
 
-        def work():
+        def work(release=release):
             try:
-                if kind == "check":
-                    self.update_events.put(("found", fetch_newest(test_builds)))
+                if kind in ("check", "startup"):
+                    release = fetch_newest(test_builds)
+                    self.update_events.put(("quiet" if kind == "startup" and not is_newer(release["version"], VERSION)
+                                            else "found", release))
                 else:
                     install_update(release)
                     self.update_events.put(("restart", None))
             except Exception as e:                       # shown in the window; the details go to the log
                 log("update %s failed: %r" % (kind, e))
-                self.update_events.put(("error", update_error_text(e)))
+                self.update_events.put(("quiet" if kind == "startup" else "error", update_error_text(e)))
         threading.Thread(target=work, daemon=True).start()
         self.root.after(150, self.update_poll)
 
@@ -7711,6 +7831,8 @@ class Window:
                                              else "Open download page")
             else:
                 self.message.set("You have the latest version.")
+        elif kind == "quiet":                            # looked by itself, and there is nothing to say
+            pass
         elif kind == "restart":
             self.message.set("Restarting...")
             self.root.after(300, self.close)
