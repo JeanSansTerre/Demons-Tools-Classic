@@ -5529,6 +5529,7 @@ def name_layout_keys(char_of):
 ACTIONS = (
     ("no_death", "No death", "Cheats", ""),
     ("no_damage", "No damage", "Cheats", ""),
+    ("one_hit", "One-shot kill", "Cheats", ""),
     ("no_roll", "No roll or backstep", "Cheats", ""),
     ("stamina", "Infinite stamina", "Cheats", ""),
     ("mp", "Infinite MP", "Cheats", ""),
@@ -5541,7 +5542,6 @@ ACTIONS = (
     ("all_death", "All: no death", "Cheats", ""),
     ("all_damage", "All: no damage", "Cheats", ""),
     ("ai_off", "Disable AI", "Cheats", ""),
-    ("one_hit", "One-shot kill", "Cheats", ""),
     ("noclip", "No clip", "Cheats", ""),
     ("freeze", "Freeze game", "Cheats", ""),
     ("speed", "Game speed", "Cheats", ""),
@@ -6791,9 +6791,9 @@ class Window:
     def build_cheats(self, frame):
         """What you tick and leave on."""
         left, right = self.two_columns(frame)
-        self.ticks(self.box(left, "You"), ("no_death", "no_damage", "no_roll", "stamina", "mp", "inf_items", "no_wear", "poise"))
+        self.ticks(self.box(left, "You"), ("no_death", "no_damage", "one_hit", "no_roll", "stamina", "mp", "inf_items", "no_wear", "poise"))
         self.ticks(self.box(left, "Everyone (you and enemies)"), ("all_death", "all_damage"))
-        self.ticks(self.box(left, "Enemies"), ("ai_off", "one_hit"))
+        self.ticks(self.box(left, "Enemies"), ("ai_off",))
         box = self.box(right, "Movement and speed")
         self.action_row(box, 0, "noclip")
         self.note(box, "Left stick to fly, right trigger up, left trigger down.", 280).grid(row=1, column=0, sticky="w", pady=(0, 6))

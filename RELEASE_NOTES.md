@@ -7,7 +7,7 @@ Demon's Tools Classic now works like Hunter's Practice Tool and Tools of P, so t
 - No clip: the right trigger goes up and the left trigger goes down. The right stick only moves the camera. The game still reads the triggers, so your character may attack while you fly.
 - Hotkeys: click a key to change it. All the hotkeys of the Cheats tab are on one page.
 - The New game options are on the Cheats tab, and **Disable all** is at the top right.
-- New names: Disable AI, One-shot kill, Repeat last action.
+- New names: Disable AI, One-shot kill (now under **You** on the Cheats tab), Repeat last action.
 
 **New**
 - **Only in the game** (Hotkeys tab): tick it if hotkeys should only work while the game or the app is in front.
