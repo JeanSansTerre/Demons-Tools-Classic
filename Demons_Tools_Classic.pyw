@@ -1118,13 +1118,251 @@ def saved_noclip_speed():
     return float(value) if isinstance(value, (int, float)) and 2 <= value <= 60 else 10.0
 
 
+# The map's collision, as the physics keeps it: the same layout as in plugin/collision.h, which draws it. It is read here
+# as well, so that No clip can find the ground without the plugin.
+PHYSICS = 0x01B3BFE8            # pointer: +0x10 -> +4: the physics world
+WORLD_FIXED, WORLD_MOVING = 0x20, (0x28, 0x34)      # the bodies that never move; lists of the others (moving, at rest)
+ISLAND_BODIES = 0x48
+SOLID_LAYERS = 0x00303000       # what stops a walking character: the map and objects, no characters
+BODY_SHAPE, BODY_LAYER, BODY_MATRIX, BODY_BYTES = 0x10, 0x2C, 0xE0, 0x120
+(SHAPE_SPHERE, SHAPE_CYLINDER, SHAPE_TRIANGLE, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_LIST, SHAPE_TREE, SHAPE_MOVED,
+ SHAPE_TURNED, SHAPE_MESH, SHAPE_PLACED) = 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 15, 28
+
+
+def dot3(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+class Ground:
+    """Looks for the first ground straight below a point, in the map's collision. steps() is a generator that stops
+    often, so that you can be held in place meanwhile; then found is (height, how level it is from 0 to 1) or None."""
+    ABOVE = 0.5         # metres: ground this much above the point still counts (your feet may be a little inside it)
+    REACH = 300.0       # metres below
+    CHUNK = 1000        # corners or triangles between two stops
+
+    def __init__(self, mem, x, y, z):
+        self.mem, self.x, self.y, self.z = mem, x, y, z
+        self.found = None
+
+    def floats(self, at, count):
+        return floats_at(self.mem, at, count)
+
+    def steps(self):
+        holder = self.follow(self.follow(PHYSICS) + 0x10)
+        world = self.follow(holder + 4)
+        islands = [self.follow(world + WORLD_FIXED)]
+        for at in WORLD_MOVING:
+            first, count = self.mem.words(world + at, 2)
+            if pointer_ok(first) and 0 < count <= 4096:
+                islands += self.mem.words(first, count)
+        for n, island in enumerate(islands):
+            try:
+                first, count = self.mem.words(island + ISLAND_BODIES, 2)
+                bodies = self.mem.words(first, count) if pointer_ok(first) and 0 < count <= 65536 else []
+            except CheatError:
+                if n == 0:
+                    raise           # the map itself
+                continue
+            for b in bodies:
+                yield
+                try:
+                    yield from self.body(b)
+                except (CheatError, struct.error, IndexError, OverflowError):
+                    continue        # gone meanwhile, or not what it looks like
+
+    def follow(self, at):
+        pointer = self.mem.words(at, 1)[0]
+        if not pointer_ok(pointer):
+            raise CheatError("the map is not loaded")
+        return pointer
+
+    def body(self, b):
+        if not pointer_ok(b):
+            return
+        raw = self.mem.read(b, BODY_BYTES)
+        layer = struct.unpack_from(">I", raw, BODY_LAYER)[0] & 0x3F
+        if layer > 31 or not SOLID_LAYERS >> layer & 1:
+            return
+        m = struct.unpack_from(">16f", raw, BODY_MATRIX)
+        place = (m[0:3], m[4:7], m[8:11], m[12:15])
+        if all(math.isfinite(v) and abs(v) < 1e5 for column in place for v in column):
+            yield from self.shape(struct.unpack_from(">I", raw, BODY_SHAPE)[0], place, 0)
+
+    @staticmethod
+    def turned(place, v):
+        x, y, z, _ = place
+        return tuple(x[i] * v[0] + y[i] * v[1] + z[i] * v[2] for i in range(3))
+
+    def placed(self, place, v):
+        return tuple(a + b for a, b in zip(self.turned(place, v), place[3]))
+
+    def inside(self, place, inner):
+        return tuple(self.turned(place, v) for v in inner[:3]) + (self.placed(place, inner[3]),)
+
+    def hit(self, height, level):
+        if self.y - self.REACH <= height <= self.y + self.ABOVE and (self.found is None or height > self.found[0]):
+            self.found = (height, level)
+
+    def box_near(self, place, centre, half):
+        """Whether the line goes through a box around a mesh."""
+        half = [abs(v) for v in half]
+        if not sum(half):
+            return True             # not filled in
+        x, y, z, _ = place
+        c = self.placed(place, centre)
+        reach = [abs(x[i]) * half[0] + abs(y[i]) * half[1] + abs(z[i]) * half[2] + 0.1 for i in range(3)]
+        return (abs(c[0] - self.x) <= reach[0] and abs(c[2] - self.z) <= reach[2] and
+                c[1] - reach[1] <= self.y + self.ABOVE)
+
+    def shape(self, at, place, deep):
+        if deep > 4 or not pointer_ok(at):
+            return
+        kind = self.mem.words(at + 0x0C, 1)[0]
+        if kind == SHAPE_TREE:
+            yield from self.shape(self.mem.words(at + 0x34, 1)[0], place, deep + 1)
+        elif kind == SHAPE_MESH:
+            box = self.floats(at + 0x30, 8)
+            if self.box_near(place, box[4:7], box[0:3]):
+                yield from self.mesh(at, place)
+        elif kind == SHAPE_MOVED:
+            inner = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), self.floats(at + 0x20, 3))
+            yield from self.shape(self.mem.words(at + 0x18, 1)[0], self.inside(place, inner), deep + 1)
+        elif kind in (SHAPE_TURNED, SHAPE_PLACED):
+            m = self.floats(at + (0x20 if kind == SHAPE_TURNED else 0x30), 16)
+            inner = (m[0:3], m[4:7], m[8:11], m[12:15])
+            yield from self.shape(self.mem.words(at + (0x18 if kind == SHAPE_TURNED else 0x14), 1)[0],
+                                  self.inside(place, inner), deep + 1)
+        elif kind == SHAPE_LIST:
+            first, count = self.mem.words(at + 0x18, 2)
+            if 0 < count <= 256:
+                for child in self.mem.words(first, count * 4)[::4]:
+                    yield
+                    yield from self.shape(child, place, deep + 1)
+        elif kind == SHAPE_BOX:
+            h = self.floats(at + 0x20, 3)
+            self.solid(place, [tuple(s if i == k else 0.0 for i in range(3)) + (-abs(h[k]),)
+                               for k in range(3) for s in (1.0, -1.0)])
+        elif kind == SHAPE_HULL:
+            first, count = self.mem.words(at + 0x50, 2)
+            if 4 <= count <= 256:
+                v = self.floats(first, count * 4)
+                self.solid(place, [v[i:i + 4] for i in range(0, len(v), 4)])
+        elif kind == SHAPE_TRIANGLE:
+            v = self.floats(at + 0x20, 12)
+            self.triangle(*[(c[0] - self.x, c[1], c[2] - self.z)
+                            for c in (self.placed(place, v[i:i + 3]) for i in (0, 4, 8))])
+        elif kind in (SHAPE_SPHERE, SHAPE_CYLINDER, SHAPE_CAPSULE):
+            r = self.floats(at + (0x14 if kind == SHAPE_CYLINDER else 0x10), 1)[0]
+            a = b = place[3]
+            if kind != SHAPE_SPHERE:
+                v = self.floats(at + 0x20, 8)
+                a, b = self.placed(place, v[0:3]), self.placed(place, v[4:7])
+            if 0 < r < 1000:
+                self.round(a, b, r, kind == SHAPE_CYLINDER)
+
+    def solid(self, place, planes):
+        """A solid between planes (x, y, z, w: inside is where x*px + y*py + z*pz + w is below 0): its top."""
+        d = [v - at for v, at in zip((self.x, self.y, self.z), place[3])]
+        start, up = [dot3(column, d) for column in place[:3]], [column[1] for column in place[:3]]
+        top, bottom, level = math.inf, -math.inf, 1.0
+        for plane in planes:
+            slope, out = dot3(plane, up), dot3(plane, start) + plane[3]
+            if abs(slope) < 1e-6:
+                if out > 0:
+                    return
+            elif slope > 0:
+                if -out / slope < top:
+                    top, level = -out / slope, slope
+            else:
+                bottom = max(bottom, -out / slope)
+        if bottom <= top < math.inf:
+            self.hit(self.y + top, min(level, 1.0))
+
+    def round(self, a, b, r, flat):
+        """The top of a ball, or of balls in a row from a to b."""
+        best = None
+        for i in range(9):
+            c = [p + (q - p) * i / 8 for p, q in zip(a, b)]
+            aside = r * r - (c[0] - self.x) ** 2 - (c[2] - self.z) ** 2
+            if aside >= 0:
+                height = c[1] + math.sqrt(aside)
+                best = height if best is None else max(best, height)
+        if best is not None:
+            length = math.dist(a, b)
+            if flat and length:         # a cylinder has no round ends
+                best = min(best, max(a[1], b[1]) + r * math.hypot(a[0] - b[0], a[2] - b[2]) / length)
+            self.hit(best, 1.0)
+
+    def triangle(self, a, b, c):
+        """Corners as (x, height, z), x and z counted from the line."""
+        d = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2])
+        if abs(d) < 1e-9:
+            return                      # upright
+        u, v = (b[0] * c[2] - c[0] * b[2]) / d, (c[0] * a[2] - a[0] * c[2]) / d
+        if min(u, v, 1.0 - u - v) < -1e-4:
+            return
+        nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1])
+        nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        self.hit(u * a[1] + v * b[1] + (1.0 - u - v) * c[1], abs(d) / math.sqrt(d * d + nx * nx + nz * nz))
+
+    def mesh(self, at, place):
+        parts_at, count = self.mem.words(at + 0x50, 2)
+        if not 0 < count <= 4096:
+            return
+        scale = self.floats(at + 0x20, 3)
+        parts = self.mem.words(at + 0x70 if count == 1 else parts_at, count * 0x10)
+        known = {}                      # parts may share their corners
+        for n in range(count):
+            part = parts[n * 0x10:(n + 1) * 0x10]
+            triangles, corners, step, most, indices, row, look = part[4], part[5], part[6], part[7], part[12], part[13], part[14]
+            wide = {1: 2, 2: 4}.get(look >> 24, 0)
+            if (not wide or not 0 < triangles <= 0x100000 or not 0 < most <= 0x100000 or not 12 <= step <= 256 or step & 3 or
+                    not wide <= row <= 256 or row % wide):
+                continue
+            yield
+            try:
+                if (corners, step, most) not in known:
+                    known[corners, step, most] = yield from self.corners(corners, step, most, scale, place)
+                points, sides = known[corners, step, most]
+                raw = self.mem.read(indices, (triangles - 1) * row + wide * 3)
+            except CheatError:
+                continue
+            size, each = len(raw) // wide, row // wide
+            index = struct.unpack(">%d%s" % (size, "H" if wide == 2 else "I"), raw)
+            for start in range(0, triangles, self.CHUNK):
+                yield
+                for i in range(start * each, min(start + self.CHUNK, triangles) * each, each):
+                    a, b, c = index[i], index[i + 1], index[i + 2]
+                    if a < most and b < most and c < most and not sides[a] & sides[b] & sides[c]:
+                        self.triangle(points[a], points[b], points[c])
+
+    def corners(self, at, step, most, scale, place):
+        """A mesh's corners as triangle() wants them, and on which sides of the line each is."""
+        raw = self.mem.read(at, (most - 1) * step + 12)
+        (xx, xy, xz), (yx, yy, yz), (zx, zy, zz), (px, py, pz) = [[v * s for v in column] for column, s in
+                                                                 zip(place, tuple(scale) + (1.0,))]
+        px, pz = px - self.x, pz - self.z
+        read = struct.Struct(">3f").unpack_from
+        points, sides = [], bytearray(most)
+        for i in range(most):
+            if i % self.CHUNK == 0:
+                yield
+            x, y, z = read(raw, i * step)
+            wx, wz = x * xx + y * yx + z * zx + px, x * xz + y * yz + z * zz + pz
+            points.append((wx, x * xy + y * yy + z * zy + py, wz))
+            sides[i] = (wx < 0) | (wx > 0) << 1 | (wz < 0) << 2 | (wz > 0) << 3
+        return points, sides
+
+
 class NoClip:
     """Free fly through everything, steered with the controller. The left stick moves you the way the camera looks
     (as the stick does when you walk: forward goes where the camera points, left goes to its left); the right trigger
     rises and the left one sinks, as in Hunter's Practice Tool and Tools of P. The game still reads the triggers too, so
     your character may attack on the way.
     Your position and your speed are written many times a second, so walls and floors do not stop you and gravity
-    is off while it is on. Switching it off lands you: you sink slowly until the game says you stand on something."""
+    is off while it is on. Switching it off puts you on the ground straight below, as in the two other tools. Where none is
+    found you sink slowly until the game says you stand on something. Either way no fall can hurt you: you take no damage
+    until you have stood for a moment, and HP lost anyway comes back."""
     SPEED_RANGE = (2.0, 60.0)
     VERTICAL = 0.8      # of the speed: up and down are a little slower
     RESYNC = 3.0        # the game moved you somewhere else (a warp, a loading screen): start again from there
@@ -1133,6 +1371,10 @@ class NoClip:
     REPORTS = 30
     OFFLINE_EVERY = 5.0     # the offline check asks the debug console (about 100 ms): not on every pass
     RESOLVE = 0.1       # who and where you are is looked up this often; between two lookups the addresses are reused
+    SEARCH_MAX = 3.0    # seconds: give up looking for the ground below (you hang in the air meanwhile)
+    SEARCH_PASS = 0.003     # seconds of looking in one pass
+    SAFE = NO_DAMAGE | NO_DEAD      # what protects you while landing...
+    SAFE_AFTER = 0.5    # ...and this many seconds after: the game may count the fall a little later
     LAND_SPEED = 5.0    # m/s while landing
     LAND_MIN, LAND_STILL, LAND_MAX = 0.3, 0.15, 90.0     # seconds: earliest end, how long "ground" must hold, give up
 
@@ -1143,6 +1385,8 @@ class NoClip:
         self.want = False
         self.landing = None         # when landing began, else None
         self.timer = False
+        self.safe = None            # (character, the protection we switched on for it)
+        self.land = None
         self.forget()
 
     def forget(self):
@@ -1150,7 +1394,6 @@ class NoClip:
         self.player = self.proxy = self.motion = self.camera = None
         self.reported = 0
         self.reset_stats()
-        self.land = None            # [start, ground since, HP at the start]
 
     @property
     def active(self):
@@ -1176,21 +1419,64 @@ class NoClip:
 
     def toggle(self):
         if self.want:                       # off: land first
-            self.want = False
-            self.landing = self.clock()
-            self.forget()
-            return "No clip OFF: landing"
-        self.want, self.landing = True, None
+            self.begin_landing()
+            return "No clip OFF: back to the ground"
+        self.unprotect()
+        self.want, self.landing, self.land = True, None, None
         self.forget()
         self.fine_timer(True)
         return ("No clip ON (%g m/s): left stick moves where the camera looks, right trigger rises, left trigger sinks"
                 % self.speed)
 
-    def off(self):
-        """Stop at once (everything off, the game closed): no landing."""
-        self.want, self.landing = False, None
+    def begin_landing(self):
+        if self.player is None:             # not flying yet
+            self.stop()
+        else:
+            self.want, self.landing, self.land = False, self.clock(), None
+
+    def stop(self):
+        """At once, where you are."""
+        self.unprotect()
+        self.want, self.landing, self.land = False, None, None
         self.forget()
         self.fine_timer(False)
+
+    def off(self):
+        """Everything off: if you are flying, you land first. (With the game closed, that ends by itself.)"""
+        if self.want:
+            self.begin_landing()
+
+    def land_now(self, wait=time.sleep):
+        """The app closes: land before it does."""
+        end = self.clock() + self.SEARCH_MAX + 2.0
+        try:
+            while self.active and self.clock() < end:
+                self.update()
+                wait(self.PAUSE)
+        except (CheatError, OSError):
+            pass
+        self.unprotect()
+
+    def protect(self):
+        """No damage and No death for you, where they are not on already."""
+        flags = self.mem.words(self.player + FLAGS_LOW, 1)[0]
+        ours = self.safe[1] if self.safe and self.safe[0] == self.player else 0
+        missing = self.SAFE & ~flags
+        if missing:
+            self.mem.poke(self.player + FLAGS_LOW, flags | missing)
+        self.safe = (self.player, ours | missing)
+
+    def unprotect(self):
+        """Takes back what protect() switched on. (If you ticked one of them meanwhile, it is set again at once.)"""
+        if self.safe is None:
+            return
+        (player, ours), self.safe = self.safe, None
+        try:
+            if ours and characters(self.mem)[0] == player:
+                flags = self.mem.words(player + FLAGS_LOW, 1)[0]
+                self.mem.poke(player + FLAGS_LOW, flags & ~ours)
+        except (CheatError, OSError):
+            pass
 
     def camera_yaw(self, motion=None):
         try:
@@ -1262,6 +1548,9 @@ class NoClip:
         if not self.active:
             return
         now = self.clock()
+        if self.landing is not None and now - self.landing > self.LAND_MAX + 10.0:
+            self.stop()                     # left from before the game closed
+            return
         if self.resolved is None or now - self.resolved >= self.RESOLVE:
             if not self.look_up(now):
                 if self.landing is not None:
@@ -1273,7 +1562,7 @@ class NoClip:
             return
         reading = self.pad.read()
         if reading is None:
-            self.off()
+            self.begin_landing()
             raise Refused("No clip switched off: no Xbox-style controller found")
         lx, ly, _, _, down, up = reading
         here = floats_at(self.mem, proxy + POS, 3)
@@ -1299,42 +1588,97 @@ class NoClip:
         self.pos[0] += dx * self.speed * dt
         self.pos[2] += dz * self.speed * dt
         self.pos[1] += (up - down) * self.speed * self.VERTICAL * dt
-        packed = struct.pack(">3f", *self.pos)
+        self.put(proxy, self.pos)
+
+    def put(self, proxy, pos):
+        """Hold you at a place."""
+        packed = struct.pack(">3f", *pos)
         for start in POS_COPIES:
             self.mem.write(proxy + start, packed)
         self.mem.write(proxy + VELOCITY, bytes(12))             # no speed either: the game keeps adding gravity to it
         self.mem.write(proxy + POS_SET[0], bytes([1, 1]))
 
     def land_step(self, now, proxy):
-        """Sink slowly (the game moves you by the speed we give it) until it says you stand on something."""
+        """Look for the ground below while you hang in the air, put you there, and wait until the game says you stand."""
+        here = floats_at(self.mem, proxy + POS, 3)
         if self.land is None:
-            self.land = [now, None, self.hp]
-            log("no clip: landing from y %.2f" % floats_at(self.mem, proxy + POS, 3)[1])
-        start, since, hp = self.land
+            # a dictionary: HP before, where you hang, the search, since when you are going down, stand, are down
+            at = self.pos if self.pos and math.dist(here, self.pos) <= self.RESYNC else here
+            search = Ground(self.mem, *at)
+            self.land = {"hp": self.hp, "player": self.player, "at": list(at), "ground": search, "search": search.steps(),
+                         "start": now, "down": None, "stand": None, "done": None}
+        land = self.land
+        if self.player != land["player"]:
+            self.finish_landing(now, "you are someone else now")
+            return
+        self.protect()
+        self.mend()
+        if land["done"] is not None:
+            if now - land["done"] >= self.SAFE_AFTER:
+                self.finish_landing(now, "down")
+            return
+        if land["down"] is None:
+            if math.dist(here, land["at"]) > self.RESYNC:
+                land["done"] = now          # the game moved you (a warp)
+                return
+            if not self.look_for_ground(now):
+                self.put(proxy, land["at"])
+                return
+            self.place_on_ground(proxy)
+            now = land["down"] = self.clock()
         self.mem.write(proxy + VELOCITY, struct.pack(">3f", 0.0, -self.LAND_SPEED, 0.0))
         grounded = self.mem.words(proxy + GROUND_AT, 1)[0] >> 24 == 1
-        if grounded and now - start >= self.LAND_MIN:
-            if self.land[1] is None:
-                self.land[1] = now
-            elif now - self.land[1] >= self.LAND_STILL:
-                self.finish_landing(now, "down")
-        else:
-            self.land[1] = None
-        if self.landing is not None and now - start > self.LAND_MAX:
+        if not grounded or now - land["down"] < self.LAND_MIN:
+            land["stand"] = None
+        elif land["stand"] is None:
+            land["stand"] = now
+        elif now - land["stand"] >= self.LAND_STILL:
+            land["done"] = now
+        if land["done"] is None and now - land["down"] > self.LAND_MAX:
             self.finish_landing(now, "gave up")
 
+    def look_for_ground(self, now):
+        """Go on looking for a few milliseconds. True when the search is over."""
+        land = self.land
+        if now - land["start"] > self.SEARCH_MAX:
+            log("no clip: still looking for the ground after %.1f s, sinking instead" % self.SEARCH_MAX)
+            land["ground"].found = None
+            return True
+        end = time.perf_counter() + self.SEARCH_PASS
+        try:
+            while time.perf_counter() < end:
+                next(land["search"])
+            return False
+        except StopIteration:
+            return True
+        except (CheatError, OSError, struct.error) as e:
+            log("no clip: looking for the ground: %s" % e)
+            land["ground"].found = None
+            return True
+
+    def place_on_ground(self, proxy):
+        """On the ground that was found. On a slope a little higher, as your body is round and not a point."""
+        land = self.land
+        x, y, z = land["at"]
+        found = land["ground"].found
+        if found is None:
+            log("no clip: no ground found below %.2f %.2f %.2f, sinking" % (x, y, z))
+            return
+        height, level = found
+        self.put(proxy, (x, height + 0.05 + min(0.4 * (1.0 / max(level, 0.1) - 1.0), 0.5), z))
+        log("no clip: ground at y %.2f, %.2f below (looked for %.2f s)" % (height, y - height, self.clock() - land["start"]))
+
+    def mend(self):
+        """A fall that hurt you all the same: HP back to what it was."""
+        hp, max_hp = self.mem.words(self.player + HP, 2)
+        if 0 < hp < self.land["hp"] <= max_hp:
+            log("no clip: HP %d -> %d while landing, put back" % (self.land["hp"], hp))
+            self.mem.poke(self.player + HP, self.land["hp"])
+
     def finish_landing(self, now, why):
-        hp = None
         if self.land is not None:
-            try:
-                hp = self.mem.words(self.player + HP, 1)[0]
-            except (CheatError, OSError):
-                pass
-            log("no clip: landing %s after %.1f s%s" % (
-                why, now - self.land[0], ", HP %d -> %d" % (self.land[2], hp) if hp is not None else ""))
-        self.landing = None
-        self.forget()
-        self.fine_timer(False)
+            log("no clip: landing %s after %.1f s" % (why, now - self.land["start"]))
+        self.stop()
 
 
 class StartWatch:
@@ -5833,6 +6177,7 @@ class Engine:
                 if "ONLINE" in self.console_error and self.wanted():
                     self.say("Error: %s" % e)
                     self.all_off()
+                    self.noclip.stop()
         if self.console_error:
             self.info = "Cheats not available yet: %s" % self.console_error
         elif not in_level(self.mem):
@@ -6092,6 +6437,8 @@ class Engine:
                 self.say(LINKS[self.link][0])
             elif command == "quit":
                 self.all_off()
+                if self.link == "attached" and self.console_ok:
+                    self.noclip.land_now()
                 self.running = False
                 return
         for combo in self.keyboard.pressed():
@@ -6269,6 +6616,7 @@ class Engine:
             if "ONLINE" in str(e):
                 self.say("Error: %s" % e)
                 self.all_off()
+                self.noclip.stop()          # nothing more is written online, not even to land
                 self.console_ok, self.console_error = False, str(e)
             else:
                 self.next_check = now + 2.0

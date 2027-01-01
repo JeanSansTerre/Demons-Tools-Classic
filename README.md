@@ -47,7 +47,7 @@ every cheat off, and **Quitout** goes back to the title without saving.
 **Cheats**: for you, no death, no damage, one-shot kill, no roll or backstep, infinite stamina, MP, items, arrows, durability and
 poise (hits hurt but don't stagger you), and immunity to poison, plague and bleed. For everyone, no death and no damage.
 For enemies, **Disable AI**. No clip (fly with the controller: left stick moves, right trigger up,
-left trigger down).
+left trigger down; switching it off puts you on the ground straight below, without fall damage).
 Game speed from 0.01x to 5x, a separate speed for you and for the enemies (in fact everyone but you; it applies to steps,
 attacks and rolls, not to falling), with faster / slower hotkeys, and freeze the game (it all but stops, loading screens
 and Quitout included, until you untick it). Start options for new characters: a chosen starting weapon, NG+5, all Pure Black

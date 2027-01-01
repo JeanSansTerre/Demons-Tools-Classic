@@ -5,6 +5,7 @@ Demon's Tools Classic now works like Hunter's Practice Tool and Tools of P, so t
 **Changed**
 - A smaller window, packed tighter, with a large icon and title at the top like the other two tools.
 - What you tick stays ticked when the game closes, until you close the app. Freeze game is the exception.
+- Switching No clip off puts you on the ground straight below at once, like in the other two tools, and the fall can't hurt you. **Disable all** and closing the app do the same.
 - No clip: the right trigger goes up and the left trigger goes down. The right stick only moves the camera. The game still reads the triggers, so your character may attack while you fly.
 - Hotkeys: click a key to change it. All the hotkeys of the Cheats tab are on one page.
 - The New game options are on the Cheats tab, and **Disable all** is at the top right.
