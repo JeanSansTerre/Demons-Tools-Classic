@@ -4,7 +4,7 @@
 Double-click this file, then press "Start game" (it replaces start-soulbrandt-debug.bat).
 The window attaches to the game by itself, whichever of the two is opened first. Offline only.
 Cheats can be ticked at any time; they take effect once they can.
-Hotkeys work while the game has the focus and can be changed in the window.
+Hotkeys work whatever window is in front, and can be changed in the window.
 """
 import json
 import os
@@ -88,6 +88,14 @@ LOG_PATH = os.path.join(APP_DIR, "soulbrandt_cheats.log")
 SETTINGS_PATH = os.path.join(APP_DIR, "soulbrandt_cheats_settings.json")
 SPOTS_PATH = os.path.join(APP_DIR, "demons_tools_spots.json")
 GAME_EXE = "Soulbrandt.exe"
+TITLE_FONTS = ("Cormorant Garamond SemiBold", "Cormorant Garamond")      # the title's font, the same in the two other tools (header/OFL.txt)
+
+
+def header_file(name):
+    """A picture or font of the window's header, or None when it did not come along."""
+    return next((p for p in (os.path.join(d, "header", name) for d in (APP_DIR, BUNDLE_DIR)) if os.path.isfile(p)), None)
+
+
 LINKS = {   # what the top of the window says
     "closed": ("Game not running", "#e0584f"),
     "starting": ("Soulbrandt is open, waiting for the game to load", "#e0a040"),
@@ -554,7 +562,7 @@ class Extras:
     def status(self):
         names = [n for n, on in (("stamina", self.refill[STAMINA]), ("MP", self.refill[MP]),
                                  ("others' AI off", self.others["ai"]),
-                                 ("one hit kills", self.others["kill"])) if on]
+                                 ("one-shot kill", self.others["kill"])) if on]
         return ", ".join(names) or "none"
 
 
@@ -583,7 +591,20 @@ class Position:
 
     def __init__(self, mem, require_offline):
         self.mem, self.require_offline = mem, require_offline
-        self.saved = None
+        self.saved = self.from_settings(load_settings().get("position"))
+
+    @staticmethod
+    def from_settings(value):
+        """The position kept from the last run: (area, three words, HP, MP, stamina), or None."""
+        try:
+            area, pos, hp, mp, stamina = value
+            words = [area, *pos, hp, mp, stamina]
+            if len(pos) == 3 and all(type(w) is int and 0 <= w <= 0xFFFFFFFF for w in words) and all(
+                    math.isfinite(as_float(w)) and abs(as_float(w)) < 1e6 for w in pos) and hp > 0:
+                return area, list(pos), hp, mp, stamina
+        except (TypeError, ValueError):
+            pass
+        return None
 
     def _player(self):
         self.require_offline()
@@ -1078,12 +1099,251 @@ def saved_noclip_speed():
     return float(value) if isinstance(value, (int, float)) and 2 <= value <= 60 else 10.0
 
 
+# The map's collision, as the physics keeps it: the same layout as in plugin/collision.h, which draws it. It is read here
+# as well, so that No clip can find the ground without the plugin.
+PHYSICS = 0x01B3BFE8            # pointer: +0x10 -> +4: the physics world
+WORLD_FIXED, WORLD_MOVING = 0x20, (0x28, 0x34)      # the bodies that never move; lists of the others (moving, at rest)
+ISLAND_BODIES = 0x48
+SOLID_LAYERS = 0x00303000       # what stops a walking character: the map and objects, no characters
+BODY_SHAPE, BODY_LAYER, BODY_MATRIX, BODY_BYTES = 0x10, 0x2C, 0xE0, 0x120
+(SHAPE_SPHERE, SHAPE_CYLINDER, SHAPE_TRIANGLE, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_LIST, SHAPE_TREE, SHAPE_MOVED,
+ SHAPE_TURNED, SHAPE_MESH, SHAPE_PLACED) = 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 15, 28
+
+
+def dot3(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+class Ground:
+    """Looks for the first ground straight below a point, in the map's collision. steps() is a generator that stops
+    often, so that you can be held in place meanwhile; then found is (height, how level it is from 0 to 1) or None."""
+    ABOVE = 0.5         # metres: ground this much above the point still counts (your feet may be a little inside it)
+    REACH = 300.0       # metres below
+    CHUNK = 1000        # corners or triangles between two stops
+
+    def __init__(self, mem, x, y, z):
+        self.mem, self.x, self.y, self.z = mem, x, y, z
+        self.found = None
+
+    def floats(self, at, count):
+        return floats_at(self.mem, at, count)
+
+    def steps(self):
+        holder = self.follow(self.follow(PHYSICS) + 0x10)
+        world = self.follow(holder + 4)
+        islands = [self.follow(world + WORLD_FIXED)]
+        for at in WORLD_MOVING:
+            first, count = self.mem.words(world + at, 2)
+            if pointer_ok(first) and 0 < count <= 4096:
+                islands += self.mem.words(first, count)
+        for n, island in enumerate(islands):
+            try:
+                first, count = self.mem.words(island + ISLAND_BODIES, 2)
+                bodies = self.mem.words(first, count) if pointer_ok(first) and 0 < count <= 65536 else []
+            except CheatError:
+                if n == 0:
+                    raise           # the map itself
+                continue
+            for b in bodies:
+                yield
+                try:
+                    yield from self.body(b)
+                except (CheatError, struct.error, IndexError, OverflowError):
+                    continue        # gone meanwhile, or not what it looks like
+
+    def follow(self, at):
+        pointer = self.mem.words(at, 1)[0]
+        if not pointer_ok(pointer):
+            raise CheatError("the map is not loaded")
+        return pointer
+
+    def body(self, b):
+        if not pointer_ok(b):
+            return
+        raw = self.mem.read(b, BODY_BYTES)
+        layer = struct.unpack_from(">I", raw, BODY_LAYER)[0] & 0x3F
+        if layer > 31 or not SOLID_LAYERS >> layer & 1:
+            return
+        m = struct.unpack_from(">16f", raw, BODY_MATRIX)
+        place = (m[0:3], m[4:7], m[8:11], m[12:15])
+        if all(math.isfinite(v) and abs(v) < 1e5 for column in place for v in column):
+            yield from self.shape(struct.unpack_from(">I", raw, BODY_SHAPE)[0], place, 0)
+
+    @staticmethod
+    def turned(place, v):
+        x, y, z, _ = place
+        return tuple(x[i] * v[0] + y[i] * v[1] + z[i] * v[2] for i in range(3))
+
+    def placed(self, place, v):
+        return tuple(a + b for a, b in zip(self.turned(place, v), place[3]))
+
+    def inside(self, place, inner):
+        return tuple(self.turned(place, v) for v in inner[:3]) + (self.placed(place, inner[3]),)
+
+    def hit(self, height, level):
+        if self.y - self.REACH <= height <= self.y + self.ABOVE and (self.found is None or height > self.found[0]):
+            self.found = (height, level)
+
+    def box_near(self, place, centre, half):
+        """Whether the line goes through a box around a mesh."""
+        half = [abs(v) for v in half]
+        if not sum(half):
+            return True             # not filled in
+        x, y, z, _ = place
+        c = self.placed(place, centre)
+        reach = [abs(x[i]) * half[0] + abs(y[i]) * half[1] + abs(z[i]) * half[2] + 0.1 for i in range(3)]
+        return (abs(c[0] - self.x) <= reach[0] and abs(c[2] - self.z) <= reach[2] and
+                c[1] - reach[1] <= self.y + self.ABOVE)
+
+    def shape(self, at, place, deep):
+        if deep > 4 or not pointer_ok(at):
+            return
+        kind = self.mem.words(at + 0x0C, 1)[0]
+        if kind == SHAPE_TREE:
+            yield from self.shape(self.mem.words(at + 0x34, 1)[0], place, deep + 1)
+        elif kind == SHAPE_MESH:
+            box = self.floats(at + 0x30, 8)
+            if self.box_near(place, box[4:7], box[0:3]):
+                yield from self.mesh(at, place)
+        elif kind == SHAPE_MOVED:
+            inner = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), self.floats(at + 0x20, 3))
+            yield from self.shape(self.mem.words(at + 0x18, 1)[0], self.inside(place, inner), deep + 1)
+        elif kind in (SHAPE_TURNED, SHAPE_PLACED):
+            m = self.floats(at + (0x20 if kind == SHAPE_TURNED else 0x30), 16)
+            inner = (m[0:3], m[4:7], m[8:11], m[12:15])
+            yield from self.shape(self.mem.words(at + (0x18 if kind == SHAPE_TURNED else 0x14), 1)[0],
+                                  self.inside(place, inner), deep + 1)
+        elif kind == SHAPE_LIST:
+            first, count = self.mem.words(at + 0x18, 2)
+            if 0 < count <= 256:
+                for child in self.mem.words(first, count * 4)[::4]:
+                    yield
+                    yield from self.shape(child, place, deep + 1)
+        elif kind == SHAPE_BOX:
+            h = self.floats(at + 0x20, 3)
+            self.solid(place, [tuple(s if i == k else 0.0 for i in range(3)) + (-abs(h[k]),)
+                               for k in range(3) for s in (1.0, -1.0)])
+        elif kind == SHAPE_HULL:
+            first, count = self.mem.words(at + 0x50, 2)
+            if 4 <= count <= 256:
+                v = self.floats(first, count * 4)
+                self.solid(place, [v[i:i + 4] for i in range(0, len(v), 4)])
+        elif kind == SHAPE_TRIANGLE:
+            v = self.floats(at + 0x20, 12)
+            self.triangle(*[(c[0] - self.x, c[1], c[2] - self.z)
+                            for c in (self.placed(place, v[i:i + 3]) for i in (0, 4, 8))])
+        elif kind in (SHAPE_SPHERE, SHAPE_CYLINDER, SHAPE_CAPSULE):
+            r = self.floats(at + (0x14 if kind == SHAPE_CYLINDER else 0x10), 1)[0]
+            a = b = place[3]
+            if kind != SHAPE_SPHERE:
+                v = self.floats(at + 0x20, 8)
+                a, b = self.placed(place, v[0:3]), self.placed(place, v[4:7])
+            if 0 < r < 1000:
+                self.round(a, b, r, kind == SHAPE_CYLINDER)
+
+    def solid(self, place, planes):
+        """A solid between planes (x, y, z, w: inside is where x*px + y*py + z*pz + w is below 0): its top."""
+        d = [v - at for v, at in zip((self.x, self.y, self.z), place[3])]
+        start, up = [dot3(column, d) for column in place[:3]], [column[1] for column in place[:3]]
+        top, bottom, level = math.inf, -math.inf, 1.0
+        for plane in planes:
+            slope, out = dot3(plane, up), dot3(plane, start) + plane[3]
+            if abs(slope) < 1e-6:
+                if out > 0:
+                    return
+            elif slope > 0:
+                if -out / slope < top:
+                    top, level = -out / slope, slope
+            else:
+                bottom = max(bottom, -out / slope)
+        if bottom <= top < math.inf:
+            self.hit(self.y + top, min(level, 1.0))
+
+    def round(self, a, b, r, flat):
+        """The top of a ball, or of balls in a row from a to b."""
+        best = None
+        for i in range(9):
+            c = [p + (q - p) * i / 8 for p, q in zip(a, b)]
+            aside = r * r - (c[0] - self.x) ** 2 - (c[2] - self.z) ** 2
+            if aside >= 0:
+                height = c[1] + math.sqrt(aside)
+                best = height if best is None else max(best, height)
+        if best is not None:
+            length = math.dist(a, b)
+            if flat and length:         # a cylinder has no round ends
+                best = min(best, max(a[1], b[1]) + r * math.hypot(a[0] - b[0], a[2] - b[2]) / length)
+            self.hit(best, 1.0)
+
+    def triangle(self, a, b, c):
+        """Corners as (x, height, z), x and z counted from the line."""
+        d = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2])
+        if abs(d) < 1e-9:
+            return                      # upright
+        u, v = (b[0] * c[2] - c[0] * b[2]) / d, (c[0] * a[2] - a[0] * c[2]) / d
+        if min(u, v, 1.0 - u - v) < -1e-4:
+            return
+        nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1])
+        nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        self.hit(u * a[1] + v * b[1] + (1.0 - u - v) * c[1], abs(d) / math.sqrt(d * d + nx * nx + nz * nz))
+
+    def mesh(self, at, place):
+        parts_at, count = self.mem.words(at + 0x50, 2)
+        if not 0 < count <= 4096:
+            return
+        scale = self.floats(at + 0x20, 3)
+        parts = self.mem.words(at + 0x70 if count == 1 else parts_at, count * 0x10)
+        known = {}                      # parts may share their corners
+        for n in range(count):
+            part = parts[n * 0x10:(n + 1) * 0x10]
+            triangles, corners, step, most, indices, row, look = part[4], part[5], part[6], part[7], part[12], part[13], part[14]
+            wide = {1: 2, 2: 4}.get(look >> 24, 0)
+            if (not wide or not 0 < triangles <= 0x100000 or not 0 < most <= 0x100000 or not 12 <= step <= 256 or step & 3 or
+                    not wide <= row <= 256 or row % wide):
+                continue
+            yield
+            try:
+                if (corners, step, most) not in known:
+                    known[corners, step, most] = yield from self.corners(corners, step, most, scale, place)
+                points, sides = known[corners, step, most]
+                raw = self.mem.read(indices, (triangles - 1) * row + wide * 3)
+            except CheatError:
+                continue
+            size, each = len(raw) // wide, row // wide
+            index = struct.unpack(">%d%s" % (size, "H" if wide == 2 else "I"), raw)
+            for start in range(0, triangles, self.CHUNK):
+                yield
+                for i in range(start * each, min(start + self.CHUNK, triangles) * each, each):
+                    a, b, c = index[i], index[i + 1], index[i + 2]
+                    if a < most and b < most and c < most and not sides[a] & sides[b] & sides[c]:
+                        self.triangle(points[a], points[b], points[c])
+
+    def corners(self, at, step, most, scale, place):
+        """A mesh's corners as triangle() wants them, and on which sides of the line each is."""
+        raw = self.mem.read(at, (most - 1) * step + 12)
+        (xx, xy, xz), (yx, yy, yz), (zx, zy, zz), (px, py, pz) = [[v * s for v in column] for column, s in
+                                                                 zip(place, tuple(scale) + (1.0,))]
+        px, pz = px - self.x, pz - self.z
+        read = struct.Struct(">3f").unpack_from
+        points, sides = [], bytearray(most)
+        for i in range(most):
+            if i % self.CHUNK == 0:
+                yield
+            x, y, z = read(raw, i * step)
+            wx, wz = x * xx + y * yx + z * zx + px, x * xz + y * yz + z * zz + pz
+            points.append((wx, x * xy + y * yy + z * zy + py, wz))
+            sides[i] = (wx < 0) | (wx > 0) << 1 | (wz < 0) << 2 | (wz > 0) << 3
+        return points, sides
+
+
 class NoClip:
     """Free fly through everything, steered with the controller. The left stick moves you the way the camera looks
-    (as the stick does when you walk: forward goes where the camera points, left goes to its left); the RIGHT stick
-    pushed up rises and pushed down sinks. The triggers are not used: the game would still read them as attacks.
+    (as the stick does when you walk: forward goes where the camera points, left goes to its left); the right trigger
+    rises and the left one sinks, as in Hunter's Practice Tool and Tools of P. The game still reads the triggers too, so
+    your character may attack on the way.
     Your position and your speed are written many times a second, so walls and floors do not stop you and gravity
-    is off while it is on. Switching it off lands you: you sink slowly until the game says you stand on something."""
+    is off while it is on. Switching it off puts you on the ground straight below, as in the two other tools. Where none is
+    found you sink slowly until the game says you stand on something. Either way no fall can hurt you: you take no damage
+    until you have stood for a moment, and HP lost anyway comes back."""
     SPEED_RANGE = (2.0, 60.0)
     VERTICAL = 0.8      # of the speed: up and down are a little slower
     RESYNC = 3.0        # the game moved you somewhere else (a warp, a loading screen): start again from there
@@ -1092,6 +1352,10 @@ class NoClip:
     REPORTS = 30
     OFFLINE_EVERY = 5.0     # the offline check asks the debug console (about 100 ms): not on every pass
     RESOLVE = 0.1       # who and where you are is looked up this often; between two lookups the addresses are reused
+    SEARCH_MAX = 3.0    # seconds: give up looking for the ground below (you hang in the air meanwhile)
+    SEARCH_PASS = 0.003     # seconds of looking in one pass
+    SAFE = NO_DAMAGE | NO_DEAD      # what protects you while landing...
+    SAFE_AFTER = 0.5    # ...and this many seconds after: the game may count the fall a little later
     LAND_SPEED = 5.0    # m/s while landing
     LAND_MIN, LAND_STILL, LAND_MAX = 0.3, 0.15, 90.0     # seconds: earliest end, how long "ground" must hold, give up
 
@@ -1102,6 +1366,8 @@ class NoClip:
         self.want = False
         self.landing = None         # when landing began, else None
         self.timer = False
+        self.safe = None            # (character, the protection we switched on for it)
+        self.land = None
         self.forget()
 
     def forget(self):
@@ -1109,7 +1375,6 @@ class NoClip:
         self.player = self.proxy = self.motion = self.camera = None
         self.reported = 0
         self.reset_stats()
-        self.land = None            # [start, ground since, HP at the start]
 
     @property
     def active(self):
@@ -1135,21 +1400,64 @@ class NoClip:
 
     def toggle(self):
         if self.want:                       # off: land first
-            self.want = False
-            self.landing = self.clock()
-            self.forget()
-            return "No clip OFF: landing"
-        self.want, self.landing = True, None
+            self.begin_landing()
+            return "No clip OFF: back to the ground"
+        self.unprotect()
+        self.want, self.landing, self.land = True, None, None
         self.forget()
         self.fine_timer(True)
-        return ("No clip ON (%g m/s): left stick moves where the camera looks, right stick up/down rises and sinks"
+        return ("No clip ON (%g m/s): left stick moves where the camera looks, right trigger rises, left trigger sinks"
                 % self.speed)
 
-    def off(self):
-        """Stop at once (everything off, the game closed): no landing."""
-        self.want, self.landing = False, None
+    def begin_landing(self):
+        if self.player is None:             # not flying yet
+            self.stop()
+        else:
+            self.want, self.landing, self.land = False, self.clock(), None
+
+    def stop(self):
+        """At once, where you are."""
+        self.unprotect()
+        self.want, self.landing, self.land = False, None, None
         self.forget()
         self.fine_timer(False)
+
+    def off(self):
+        """Everything off: if you are flying, you land first. (With the game closed, that ends by itself.)"""
+        if self.want:
+            self.begin_landing()
+
+    def land_now(self, wait=time.sleep):
+        """The app closes: land before it does."""
+        end = self.clock() + self.SEARCH_MAX + 2.0
+        try:
+            while self.active and self.clock() < end:
+                self.update()
+                wait(self.PAUSE)
+        except (CheatError, OSError):
+            pass
+        self.unprotect()
+
+    def protect(self):
+        """No damage and No death for you, where they are not on already."""
+        flags = self.mem.words(self.player + FLAGS_LOW, 1)[0]
+        ours = self.safe[1] if self.safe and self.safe[0] == self.player else 0
+        missing = self.SAFE & ~flags
+        if missing:
+            self.mem.poke(self.player + FLAGS_LOW, flags | missing)
+        self.safe = (self.player, ours | missing)
+
+    def unprotect(self):
+        """Takes back what protect() switched on. (If you ticked one of them meanwhile, it is set again at once.)"""
+        if self.safe is None:
+            return
+        (player, ours), self.safe = self.safe, None
+        try:
+            if ours and characters(self.mem)[0] == player:
+                flags = self.mem.words(player + FLAGS_LOW, 1)[0]
+                self.mem.poke(player + FLAGS_LOW, flags & ~ours)
+        except (CheatError, OSError):
+            pass
 
     def camera_yaw(self, motion=None):
         try:
@@ -1221,6 +1529,9 @@ class NoClip:
         if not self.active:
             return
         now = self.clock()
+        if self.landing is not None and now - self.landing > self.LAND_MAX + 10.0:
+            self.stop()                     # left from before the game closed
+            return
         if self.resolved is None or now - self.resolved >= self.RESOLVE:
             if not self.look_up(now):
                 if self.landing is not None:
@@ -1232,9 +1543,9 @@ class NoClip:
             return
         reading = self.pad.read()
         if reading is None:
-            self.off()
+            self.begin_landing()
             raise Refused("No clip switched off: no Xbox-style controller found")
-        lx, ly, _, ry, _, _ = reading
+        lx, ly, _, _, down, up = reading
         here = floats_at(self.mem, proxy + POS, 3)
         if not all(math.isfinite(v) and abs(v) < 1e6 for v in here):
             self.pos = None
@@ -1257,43 +1568,98 @@ class NoClip:
         dx, dz = self.direction(self.motion, lx, ly)
         self.pos[0] += dx * self.speed * dt
         self.pos[2] += dz * self.speed * dt
-        self.pos[1] += ry * self.speed * self.VERTICAL * dt
-        packed = struct.pack(">3f", *self.pos)
+        self.pos[1] += (up - down) * self.speed * self.VERTICAL * dt
+        self.put(proxy, self.pos)
+
+    def put(self, proxy, pos):
+        """Hold you at a place."""
+        packed = struct.pack(">3f", *pos)
         for start in POS_COPIES:
             self.mem.write(proxy + start, packed)
         self.mem.write(proxy + VELOCITY, bytes(12))             # no speed either: the game keeps adding gravity to it
         self.mem.write(proxy + POS_SET[0], bytes([1, 1]))
 
     def land_step(self, now, proxy):
-        """Sink slowly (the game moves you by the speed we give it) until it says you stand on something."""
+        """Look for the ground below while you hang in the air, put you there, and wait until the game says you stand."""
+        here = floats_at(self.mem, proxy + POS, 3)
         if self.land is None:
-            self.land = [now, None, self.hp]
-            log("no clip: landing from y %.2f" % floats_at(self.mem, proxy + POS, 3)[1])
-        start, since, hp = self.land
+            # a dictionary: HP before, where you hang, the search, since when you are going down, stand, are down
+            at = self.pos if self.pos and math.dist(here, self.pos) <= self.RESYNC else here
+            search = Ground(self.mem, *at)
+            self.land = {"hp": self.hp, "player": self.player, "at": list(at), "ground": search, "search": search.steps(),
+                         "start": now, "down": None, "stand": None, "done": None}
+        land = self.land
+        if self.player != land["player"]:
+            self.finish_landing(now, "you are someone else now")
+            return
+        self.protect()
+        self.mend()
+        if land["done"] is not None:
+            if now - land["done"] >= self.SAFE_AFTER:
+                self.finish_landing(now, "down")
+            return
+        if land["down"] is None:
+            if math.dist(here, land["at"]) > self.RESYNC:
+                land["done"] = now          # the game moved you (a warp)
+                return
+            if not self.look_for_ground(now):
+                self.put(proxy, land["at"])
+                return
+            self.place_on_ground(proxy)
+            now = land["down"] = self.clock()
         self.mem.write(proxy + VELOCITY, struct.pack(">3f", 0.0, -self.LAND_SPEED, 0.0))
         grounded = self.mem.words(proxy + GROUND_AT, 1)[0] >> 24 == 1
-        if grounded and now - start >= self.LAND_MIN:
-            if self.land[1] is None:
-                self.land[1] = now
-            elif now - self.land[1] >= self.LAND_STILL:
-                self.finish_landing(now, "down")
-        else:
-            self.land[1] = None
-        if self.landing is not None and now - start > self.LAND_MAX:
+        if not grounded or now - land["down"] < self.LAND_MIN:
+            land["stand"] = None
+        elif land["stand"] is None:
+            land["stand"] = now
+        elif now - land["stand"] >= self.LAND_STILL:
+            land["done"] = now
+        if land["done"] is None and now - land["down"] > self.LAND_MAX:
             self.finish_landing(now, "gave up")
 
+    def look_for_ground(self, now):
+        """Go on looking for a few milliseconds. True when the search is over."""
+        land = self.land
+        if now - land["start"] > self.SEARCH_MAX:
+            log("no clip: still looking for the ground after %.1f s, sinking instead" % self.SEARCH_MAX)
+            land["ground"].found = None
+            return True
+        end = time.perf_counter() + self.SEARCH_PASS
+        try:
+            while time.perf_counter() < end:
+                next(land["search"])
+            return False
+        except StopIteration:
+            return True
+        except (CheatError, OSError, struct.error) as e:
+            log("no clip: looking for the ground: %s" % e)
+            land["ground"].found = None
+            return True
+
+    def place_on_ground(self, proxy):
+        """On the ground that was found. On a slope a little higher, as your body is round and not a point."""
+        land = self.land
+        x, y, z = land["at"]
+        found = land["ground"].found
+        if found is None:
+            log("no clip: no ground found below %.2f %.2f %.2f, sinking" % (x, y, z))
+            return
+        height, level = found
+        self.put(proxy, (x, height + 0.05 + min(0.4 * (1.0 / max(level, 0.1) - 1.0), 0.5), z))
+        log("no clip: ground at y %.2f, %.2f below (looked for %.2f s)" % (height, y - height, self.clock() - land["start"]))
+
+    def mend(self):
+        """A fall that hurt you all the same: HP back to what it was."""
+        hp, max_hp = self.mem.words(self.player + HP, 2)
+        if 0 < hp < self.land["hp"] <= max_hp:
+            log("no clip: HP %d -> %d while landing, put back" % (self.land["hp"], hp))
+            self.mem.poke(self.player + HP, self.land["hp"])
+
     def finish_landing(self, now, why):
-        hp = None
         if self.land is not None:
-            try:
-                hp = self.mem.words(self.player + HP, 1)[0]
-            except (CheatError, OSError):
-                pass
-            log("no clip: landing %s after %.1f s%s" % (
-                why, now - self.land[0], ", HP %d -> %d" % (self.land[2], hp) if hp is not None else ""))
-        self.landing = None
-        self.forget()
-        self.fine_timer(False)
+            log("no clip: landing %s after %.1f s" % (why, now - self.land["start"]))
+        self.stop()
 
 
 class StartWatch:
@@ -5229,7 +5595,7 @@ class EnemyAttacks:
 
     def toggle(self):
         self.ask(self.OFF if self.on() else self.LAST)
-        return "Repeat last attack %s%s" % ("ON" if self.on() else "OFF", self.later())
+        return "Repeat last action %s%s" % ("ON" if self.on() else "OFF", self.later())
 
     def pick_next(self):
         """It chooses again by itself, and the attack it does then is the one it repeats."""
@@ -5276,6 +5642,13 @@ class EnemyAttacks:
         if now and told["state"] == 3:
             return "It can't do this attack right now. It tries again after another one."
         return "Last attack: %s" % attacks.get(told["last"], "none yet")
+
+    def game_closed(self):
+        """An attack from the list belongs to that run of the game. Repeating the last one goes on in the next run."""
+        if self.mode == self.CHOSEN:
+            self.ask(self.OFF)
+        elif self.mode == self.NEXT:
+            self.ask(self.LAST)
 
     def off(self):
         if self.mode != self.OFF:
@@ -5508,6 +5881,7 @@ def name_layout_keys(char_of):
 ACTIONS = (
     ("no_death", "No death", "Cheats", ""),
     ("no_damage", "No damage", "Cheats", ""),
+    ("one_hit", "One-shot kill", "Cheats", ""),
     ("no_roll", "No roll or backstep", "Cheats", ""),
     ("stamina", "Infinite stamina", "Cheats", ""),
     ("mp", "Infinite MP", "Cheats", ""),
@@ -5519,19 +5893,22 @@ ACTIONS = (
     ("no_bleed", "Immune to bleed", "Cheats", ""),
     ("all_death", "All: no death", "Cheats", ""),
     ("all_damage", "All: no damage", "Cheats", ""),
-    ("ai_off", "AI off", "Cheats", ""),
-    ("one_hit", "One hit kills", "Cheats", ""),
-    ("noclip", "No clip", "Movement", ""),
-    ("freeze", "Freeze game", "Movement", ""),
-    ("speed", "Game speed", "Movement", ""),
-    ("speed_up", "Faster", "Movement", ""),
-    ("speed_down", "Slower", "Movement", ""),
-    ("my_speed", "Player speed", "Movement", ""),
-    ("my_speed_up", "Player faster", "Movement", ""),
-    ("my_speed_down", "Player slower", "Movement", ""),
-    ("enemy_speed", "Enemy speed", "Movement", ""),
-    ("enemy_speed_up", "Enemies faster", "Movement", ""),
-    ("enemy_speed_down", "Enemies slower", "Movement", ""),
+    ("ai_off", "Disable AI", "Cheats", ""),
+    ("noclip", "No clip", "Cheats", ""),
+    ("freeze", "Freeze game", "Cheats", ""),
+    ("speed", "Game speed", "Cheats", ""),
+    ("speed_up", "Faster", "Cheats", ""),
+    ("speed_down", "Slower", "Cheats", ""),
+    ("my_speed", "Player speed", "Cheats", ""),
+    ("my_speed_up", "Player faster", "Cheats", ""),
+    ("my_speed_down", "Player slower", "Cheats", ""),
+    ("enemy_speed", "Enemy speed", "Cheats", ""),
+    ("enemy_speed_up", "Enemies faster", "Cheats", ""),
+    ("enemy_speed_down", "Enemies slower", "Cheats", ""),
+    ("new_items", "Spawn weapon at start", "Cheats", ""),
+    ("new_ng", "NG+5 on new game", "Cheats", ""),
+    ("start_pbwt", "All Pure Black at start", "Cheats", ""),
+    ("start_pwwt", "All Pure White at start", "Cheats", ""),
     ("hp_low", "CRR", "Player", ""),
     ("hp_full", "Full HP", "Player", ""),
     ("body_form", "Body form", "Player", ""),
@@ -5543,15 +5920,11 @@ ACTIONS = (
     ("load_pos", "Load position", "Player", ""),
     ("tgt_kill", "Kill locked-on enemy", "Enemies", ""),
     ("tgt_freeze", "Freeze locked-on enemy", "Enemies", ""),
-    ("atk_repeat", "Repeat last attack", "Enemies", ""),
+    ("atk_repeat", "Repeat last action", "Enemies", ""),
     ("atk_pick", "Pick next attack", "Enemies", ""),
     ("atk_next", "Attack list: next one", "Enemies", ""),
     ("all_pbwt", "All Pure Black", "World", ""),
     ("all_pwwt", "All Pure White", "World", ""),
-    ("new_items", "Spawn weapon at start", "World", ""),
-    ("new_ng", "NG+5 on new game", "World", ""),
-    ("start_pbwt", "All Pure Black at start", "World", ""),
-    ("start_pwwt", "All Pure White at start", "World", ""),
     ("phalanx_door", "Open Phalanx door", "World", ""),
     ("idol_priest", "Kill Fool's Idol dregling", "World", ""),
     ("skip_tutorial", "Skip tutorial", "World", ""),
@@ -5585,7 +5958,7 @@ ACTIONS = (
 )
 # The tabs are named and ordered like those of Hunter's Practice Tool and Tools of P.
 TABS = ("Cheats", "Player", "Enemies", "World", "Warps", "Items", "Menus", "Debug", "Hotkeys", "Settings")
-KEY_PAGES = TABS[:1] + ("Movement",) + TABS[1:] + ("Game",)    # Movement: the rest of Cheats, so that no page is too long
+KEY_PAGES = TABS + ("Game",)
 IN_LEVEL_ONLY = ("repair_right", "break_right", "repair_left", "break_left", "hp_low", "hp_full", "save_pos", "load_pos", "to_title",
                   "body_form", "skip_tutorial",
                   "all_pbwt", "all_pwwt", "warp", "phalanx_door", "idol_priest", "tgt_kill",
@@ -5636,13 +6009,32 @@ class Keyboard:
         return [combo_name(mods, vk) for vk in sorted(new)]
 
 
+def front_process():
+    """The process id of the window in front (0 when there is none, or not on Windows)."""
+    try:
+        import ctypes
+        user, pid = ctypes.windll.user32, ctypes.c_ulong(0)
+        user.GetForegroundWindow.restype = ctypes.c_void_p
+        user.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        user.GetWindowThreadProcessId(user.GetForegroundWindow(), ctypes.byref(pid))
+        return pid.value
+    except (AttributeError, OSError):
+        return 0
+
+
+def types_text(combo):
+    """Would this key change the text box you are typing in? (Not with Ctrl or Alt, and not F1 to F12.)"""
+    *mods, key = re.split(r"\+(?=.)", combo)          # "Num+" ends with one
+    return not {"Ctrl", "Alt"} & set(mods) and not re.fullmatch(r"F\d+", key)
+
+
 # ---------------------------------------------------------------- engine
 
 class Engine:
     """Everything that touches the game. Runs on its own thread, away from the window."""
 
-    def __init__(self, mem, require_offline, key_state):
-        self.mem, self.require_offline = mem, require_offline
+    def __init__(self, mem, require_offline, key_state, front=front_process):
+        self.mem, self.require_offline, self.front = mem, require_offline, front
         self.position = Position(mem, require_offline)
         self.stat_editor = Stats(mem, require_offline)
         self.stats, self.next_stats = None, 0.0    # what the Stats tab shows
@@ -5661,6 +6053,8 @@ class Engine:
         self.keyboard = Keyboard(key_state)
         self.keys = load_keys()
         self.hotkeys_on = True
+        self.only_in_game = bool(load_settings().get("hotkeys_only_in_game"))
+        self.typing = False            # the window says so: a text box of ours has the focus
         self.capturing = None          # action waiting for its new hotkey
         self.commands = queue.Queue()  # from the window
         self.messages = queue.Queue()  # to the window
@@ -5669,7 +6063,9 @@ class Engine:
         self.next_cheats = self.next_others = self.next_check = self.next_items = self.next_speeds = 0.0
 
     def reset(self):
-        """Everything off, without touching the game (used when it has been closed)."""
+        """Start again, without touching the game (used when it has been closed). What was ticked stays ticked, for the
+        next time the game runs, except Freeze game: the game would not get past its start."""
+        ticked = self.ticks() if hasattr(self, "cheats") else None
         self.cheats = Cheats(self.mem, self.require_offline)
         self.extras = Extras(self.mem, self.require_offline)
         self.target = Target(self.mem, self.require_offline)
@@ -5688,6 +6084,8 @@ class Engine:
         self.infinite = InfiniteItems(self.mem, self.require_offline)
         self.durability = Durability(self.mem, self.require_offline)
         self.immunity = Immunity(self.mem, self.require_offline)
+        if hasattr(self, "noclip"):
+            self.noclip.fine_timer(False)
         self.noclip = NoClip(self.mem, self.require_offline,
                              speed=self.noclip.speed if hasattr(self, "noclip") else saved_noclip_speed())
         old_items, old_level = getattr(self, "new_items", None), getattr(self, "start_tendency", None)
@@ -5703,6 +6101,30 @@ class Engine:
             self.new_items.items, self.new_items.armed = old_items.items, old_items.armed
         if old_level:
             self.start_tendency.level = old_level.level
+        if ticked:
+            self.tick_again(ticked)
+
+    def ticks(self):
+        """What is ticked: the tables of switches, then the parts that have a single one."""
+        return ([dict(table) for table in self.tables()], [s.on for s in self.speeds.values()],
+                [part.want for part in self.singles()])
+
+    def tables(self):
+        return (self.cheats.you, self.cheats.all, self.extras.refill, self.extras.others, self.target.want,
+                self.no_roll.want, self.immunity.want)
+
+    def singles(self):
+        return self.infinite, self.durability, self.noclip
+
+    def tick_again(self, ticked):
+        tables, speeds, singles = ticked
+        for table, before in zip(self.tables(), tables):
+            table.update(before)
+        for speed, on in zip(self.speeds.values(), speeds):
+            speed.on = on
+        for part, on in zip(self.singles(), singles):
+            part.want = on
+        self.noclip.fine_timer(self.noclip.want)
 
     def watch(self, now):
         """Keep track of whether the game is there, in the menu as well as in a level."""
@@ -5713,11 +6135,10 @@ class Engine:
         if self.link != "attached":
             if before == "attached":
                 self.reset()
-                self.hitboxes.off()
-                self.attacks.off()
-                self.say("The game was closed: everything is switched off")
+                self.attacks.game_closed()
+                self.say("The game was closed. What you ticked stays ticked.")
             self.console_ok, self.console_error, self.next_console = False, None, 0.0
-            self.info = ("The window will attach once the game has loaded" if self.link == "starting"
+            self.info = ("It attaches once the game has loaded" if self.link == "starting"
                          else "Press Start game. Cheats can already be ticked.")
             return
         if before != "attached":
@@ -5733,6 +6154,7 @@ class Engine:
                 if "ONLINE" in self.console_error and self.wanted():
                     self.say("Error: %s" % e)
                     self.all_off()
+                    self.noclip.stop()
         if self.console_error:
             self.info = "Cheats not available yet: %s" % self.console_error
         elif not in_level(self.mem):
@@ -5992,12 +6414,14 @@ class Engine:
                 self.say(LINKS[self.link][0])
             elif command == "quit":
                 self.all_off()
+                if self.link == "attached" and self.console_ok:
+                    self.noclip.land_now()
                 self.running = False
                 return
         for combo in self.keyboard.pressed():
             if self.capturing:
                 self.assign(self.capturing, combo)
-            elif self.hotkeys_on:
+            elif self.hotkeys_on and self.listening(combo):
                 for action, key in list(self.keys.items()):
                     if key == combo:
                         self.run_action(action)
@@ -6021,6 +6445,13 @@ class Engine:
             self.next_hp = now + 0.25
             self.read_hp()
         self.maintain(now)
+
+    def listening(self, combo):
+        """Hotkeys work whatever window is in front, unless "Only in the game" is ticked: then the game or this app must be.
+        A key typed in one of our own text boxes is not a hotkey."""
+        if self.typing and types_text(combo):
+            return False
+        return not self.only_in_game or self.front() in (os.getpid(), getattr(self.mem, "pid", None))
 
     def read_hp(self):
         """Your HP and its maximum, for the Player tab (None when there is no character)."""
@@ -6154,6 +6585,7 @@ class Engine:
             if "ONLINE" in str(e):
                 self.say("Error: %s" % e)
                 self.all_off()
+                self.noclip.stop()          # nothing more is written online, not even to land
                 self.console_ok, self.console_error = False, str(e)
             else:
                 self.next_check = now + 2.0
@@ -6205,7 +6637,7 @@ class Engine:
                 log("unexpected: %r" % e)
                 self.say("Error: %r" % e)
                 time.sleep(1.0)
-            if self.noclip.active:
+            if self.noclip.active and self.link == "attached":
                 PACER.wait(NoClip.PAUSE)
             else:
                 time.sleep(0.008 if self.speed.wanted != 1 else 0.03)
@@ -6464,27 +6896,46 @@ class Window:
         root.title("Demon's Tools Classic")
         self.apply_style()
         root.resizable(False, False)
-        outer = ttk.Frame(root, padding=10, style="Outer.TFrame")
+        outer = ttk.Frame(root, padding=(10, 6), style="Outer.TFrame")
         outer.grid()
 
-        # the top: connection, version and updates, then the buttons for the game as a whole
+        # the top, like Tools of P: a large icon and title with the connection under it, version and updates at the right
         head = ttk.Frame(outer, style="Outer.TFrame")
         head.grid(row=0, column=0, sticky="ew")
+        head.columnconfigure(1, weight=1)
+        scale = root.winfo_fpixels("1i") / 96 if self.title_font else 1
+        try:
+            size = min((36, 45, 54, 72), key=lambda n: abs(n - 36 * scale))
+            self.header_icon = tk.PhotoImage(file=header_file("icon%d.png" % size))
+            tk.Label(head, image=self.header_icon, bg=COLOURS["bg"], bd=0).grid(row=0, column=0, rowspan=2, padx=(0, 10))
+        except Exception as e:
+            log("header icon not shown: %s" % e)
+        title = tk.Label(head, text="Demon's Tools Classic", bg=COLOURS["bg"], fg=COLOURS["gold"], bd=0, padx=0, pady=0)
+        if self.title_font:
+            title.configure(font=(self.title_font, -round(25 * scale)))          # below 0: pixels
+        title.grid(row=0, column=1, sticky="w")
+        updates = ttk.Frame(head, style="Outer.TFrame")
+        updates.grid(row=0, column=2, sticky="e")
+        self.build_updater(updates)
+        state = ttk.Frame(head, style="Outer.TFrame")
+        state.grid(row=1, column=1, columnspan=2, sticky="w")
         self.link = tk.StringVar(value=LINKS[engine.link][0])
-        self.link_label = ttk.Label(head, textvariable=self.link, foreground=LINKS[engine.link][1], style="Outer.TLabel")
-        self.link_label.pack(side="left")
-        self.build_updater(head)
+        self.link_label = ttk.Label(state, textvariable=self.link, foreground=LINKS[engine.link][1], style="Outer.TLabel")
+        self.link_label.pack(side="left", padx=(0, 10))
         self.info = tk.StringVar(value=engine.info)
-        ttk.Label(outer, textvariable=self.info, wraplength=600, foreground=COLOURS["muted"], style="Outer.TLabel").grid(
-            row=1, column=0, sticky="w", pady=(2, 0))
+        self.info_label = ttk.Label(state, textvariable=self.info, wraplength=300, foreground=COLOURS["muted"], style="Outer.TLabel")
+        self.info_label.pack(side="left")
+        self.head = head
         bar = ttk.Frame(outer, style="Outer.TFrame")
-        bar.grid(row=2, column=0, sticky="ew", pady=(8, 10))
+        bar.grid(row=2, column=0, sticky="ew", pady=(6, 4))
         ttk.Button(bar, text="Start game", command=self.start).pack(side="left", padx=(0, 6))
         self.action_button(bar, "to_title", width=None).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="Disable all", command=lambda: self.send("all_off", None)).pack(side="left", padx=(0, 12))
-        self.on_top = tk.BooleanVar(value=False)
+        self.on_top = tk.BooleanVar(value=bool(self.settings.get("on_top")))
         ttk.Checkbutton(bar, text="Always on top", variable=self.on_top, style="Outer.TCheckbutton",
-                        command=lambda: root.attributes("-topmost", self.on_top.get())).pack(side="left")
+                        command=self.on_top_picked).pack(side="left", padx=(6, 0))
+        if self.on_top.get():
+            root.attributes("-topmost", True)
+        ttk.Button(bar, text="Disable all", command=lambda: self.send("all_off", None)).pack(side="right")
 
         holder = ttk.Frame(outer, style="Outer.TFrame")
         holder.grid(row=3, column=0, sticky="ew")
@@ -6499,7 +6950,7 @@ class Window:
             pass
         self.tabs = {}
         for name in TABS:
-            frame = ttk.Frame(book, padding=8)
+            frame = ttk.Frame(book, padding=(8, 6))
             frame.columnconfigure(0, weight=1)               # the boxes fill the tab's width
             book.add(frame, text=name)
             self.tabs[name] = frame
@@ -6521,14 +6972,17 @@ class Window:
         self.tab_buttons = {}
         for index, name in enumerate(TABS):
             self.tab_buttons[name] = self.tab_button(
-                tab_bar, name, lambda i=index: book.select(i), lambda hover=None: self.paint_tabs(book, hover), COLOURS["bg"], 11, 5)
+                tab_bar, name, lambda i=index: book.select(i), lambda hover=None: self.paint_tabs(book, hover), COLOURS["bg"], 9, 3)
         book.bind("<<NotebookTabChanged>>", lambda e: self.paint_tabs(book))
         self.paint_tabs(book)
 
         self.message = tk.StringVar(value="")                # the bottom: what just happened
         ttk.Label(outer, textvariable=self.message, wraplength=600, justify="left",
                   foreground="#8a8a8a", style="Outer.TLabel").grid(
-            row=4, column=0, sticky="w", pady=(8, 0))
+            row=4, column=0, sticky="w", pady=(4, 0))
+        root.bind_all("<FocusIn>", self.focus_moved, add="+")
+        root.bind_all("<FocusOut>", self.focus_moved, add="+")
+        root.bind_all("<Button-1>", self.clicked, add="+")
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.pos_seen = {}
         self.place_window(root, "main_position")
@@ -6537,6 +6991,32 @@ class Window:
         self.started = True
         self.send("target_watch", True)                  # the Enemies tab shows the locked-on enemy too
         self.refresh()
+        if self.update_start.get() and getattr(sys, "frozen", False):
+            root.after(1500, lambda: self.update_busy or self.update_found or self.update_job("startup", ""))
+
+    def on_top_picked(self):
+        self.root.attributes("-topmost", self.on_top.get())
+        self.keep_setting("on_top", self.on_top.get())
+
+    def keep_setting(self, name, value):
+        self.settings[name] = value
+        save_settings(self.settings)
+
+    def focus_moved(self, event):
+        """Tells the engine when you are typing in one of our text boxes, so that those keys aren't hotkeys."""
+        try:
+            field = event.widget.winfo_class() in ("TEntry", "TSpinbox", "Entry", "Spinbox")
+        except Exception:               # a drop-down list's own window has no object
+            field = False
+        self.engine.typing = field and str(event.type) == "FocusIn"
+
+    def clicked(self, event):
+        """A click outside the text boxes leaves the one you were typing in: hotkeys work again."""
+        try:
+            if event.widget.winfo_class() in ("Frame", "Label", "TFrame", "TLabel", "TLabelframe", "TButton", "TCheckbutton"):
+                event.widget.winfo_toplevel().focus_set()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ the tabs
 
@@ -6577,10 +7057,18 @@ class Window:
             ttk.Button(parent, text=label, width=28, command=lambda a=action: self.send("action", (a,))).grid(
                 row=row, column=0, columnspan=3, sticky="w", pady=pady)
 
-    def box(self, parent, title, top=10):
-        """A framed group with a heading, as wide as its column, below what is already there."""
-        box = self.ttk.LabelFrame(parent, text=title, padding=6)
-        box.pack(fill="x", pady=(top if parent.pack_slaves() else 0, 0))
+    def box(self, parent, title, top=8):
+        """A group: its heading with a line after it, as wide as its column, below what is already there. No frame, so that
+        it takes little room, like the two other tools."""
+        ttk = self.ttk
+        group = ttk.Frame(parent)
+        group.pack(fill="x", pady=(top if parent.pack_slaves() else 0, 0))
+        head = ttk.Frame(group)
+        head.pack(fill="x", pady=(0, 2))
+        ttk.Label(head, text=title, style="Heading.TLabel").pack(side="left")
+        ttk.Frame(head, height=1, style="Line.TFrame").pack(side="left", fill="x", expand=True, padx=(8, 0), pady=(3, 0))
+        box = ttk.Frame(group)
+        box.pack(fill="x")
         return box
 
     def two_columns(self, frame):
@@ -6589,7 +7077,7 @@ class Window:
         for place in (0, 1):
             frame.columnconfigure(place, weight=1, uniform="half")
             columns.append(self.ttk.Frame(frame))
-            columns[-1].grid(row=0, column=place, sticky="new", padx=(10 * place, 0))
+            columns[-1].grid(row=0, column=place, sticky="new", padx=(14 * place, 0))
         return columns
 
     def ticks(self, parent, actions, columns=1, texts={}):
@@ -6608,34 +7096,44 @@ class Window:
         return self.ttk.Button(parent, text=text, width=width, command=lambda: self.send("action", (action,)))
 
     def build_hotkeys(self, frame):
-        """Every action with its hotkey and a 'Set key' button: the one place where keys are chosen. One small tab
-        per page (KEY_PAGES), drawn like the main tabs."""
+        """Every action with its key on a button: click it to choose another. The one place where keys are chosen. One
+        small tab per page (KEY_PAGES), drawn like the main tabs; a long page has two columns."""
         tk, ttk = self.tk, self.ttk
         top = ttk.Frame(frame)
         top.grid(row=0, column=0, sticky="w")
         self.hotkeys = tk.BooleanVar(value=True)
         ttk.Checkbutton(top, text="Hotkeys enabled", variable=self.hotkeys,
                         command=lambda: self.send("hotkeys", self.hotkeys.get())).pack(side="left", padx=(0, 16))
-        self.note(top, "Click Set key, then press the key. Esc cancels, Delete removes it.").pack(side="left")
+        self.only_in_game = tk.BooleanVar(value=self.engine.only_in_game)
+        ttk.Checkbutton(top, text="Only in the game", variable=self.only_in_game,
+                        command=self.only_in_game_picked).pack(side="left", padx=(0, 16))
+        self.note(frame, "Click a key to change it, then press the new one. Esc cancels, Backspace or Delete clears it.", 660).grid(
+            row=1, column=0, sticky="w", pady=(4, 0))
         bar = ttk.Frame(frame)
-        bar.grid(row=1, column=0, sticky="w", pady=(8, 0))
-        stack = ttk.Frame(frame, padding=(0, 8, 0, 0))
-        stack.grid(row=2, column=0, sticky="nsew")
+        bar.grid(row=2, column=0, sticky="w", pady=(4, 0))
+        stack = ttk.Frame(frame, padding=(0, 6, 0, 0))
+        stack.grid(row=3, column=0, sticky="nsew")
         groups = [g for g in KEY_PAGES if any(grp == g for _, _, grp, _ in ACTIONS)]
         self.key_pages, self.key_tab_buttons = {}, {}
         for group in groups:
             page = ttk.Frame(stack)
             page.grid(row=0, column=0, sticky="nw")
-            for line, action in enumerate(a for a, _, g, _ in ACTIONS if g == group):
-                ttk.Label(page, text=self.labels[action], width=30).grid(row=line, column=0, sticky="w")
-                ttk.Label(page, textvariable=self.key_labels[action], width=16).grid(row=line, column=1, sticky="w")
-                ttk.Button(page, text="Set key", width=8,
-                           command=lambda a=action: self.send("capture", a)).grid(row=line, column=2, pady=1)
+            actions = [a for a, _, g, _ in ACTIONS if g == group]
+            lines = (len(actions) + 1) // 2 if len(actions) > 10 else len(actions)       # top to bottom, then the next column
+            for index, action in enumerate(actions):
+                line, side = index % lines, 2 * (index // lines)
+                ttk.Label(page, text=self.labels[action], width=23).grid(row=line, column=side, sticky="w", padx=(20 if side else 0, 0))
+                ttk.Button(page, textvariable=self.key_labels[action], width=14, takefocus=False, style="Key.TButton",
+                           command=lambda a=action: self.send("capture", a)).grid(row=line, column=side + 1, pady=(0, 1))
             self.key_pages[group] = page
         for group in groups:
             self.key_tab_buttons[group] = self.tab_button(
                 bar, group, lambda g=group: self.show_key_page(g), self.paint_key_tabs, COLOURS["card"], 9, 3)
         self.show_key_page(groups[0] if groups else None)
+
+    def only_in_game_picked(self):
+        self.engine.only_in_game = self.only_in_game.get()
+        self.keep_setting("hotkeys_only_in_game", self.only_in_game.get())
 
     def show_key_page(self, group):
         """Show one page only: the others are taken off the screen (a shorter page would not cover a longer one)."""
@@ -6674,16 +7172,17 @@ class Window:
     def build_cheats(self, frame):
         """What you tick and leave on."""
         left, right = self.two_columns(frame)
-        self.ticks(self.box(left, "You"), ("no_death", "no_damage", "no_roll", "stamina", "mp", "inf_items", "no_wear", "poise"))
+        self.ticks(self.box(left, "You"), ("no_death", "no_damage", "one_hit", "no_roll", "stamina", "mp", "inf_items", "no_wear", "poise"))
         self.ticks(self.box(left, "Everyone (you and enemies)"), ("all_death", "all_damage"))
-        self.ticks(self.box(left, "Enemies"), ("ai_off", "one_hit"))
+        self.ticks(self.box(left, "Enemies"), ("ai_off",))
         box = self.box(right, "Movement and speed")
         self.action_row(box, 0, "noclip")
-        self.note(box, "Fly with the left stick, up and down with the right one.", 280).grid(row=1, column=0, sticky="w", pady=(0, 6))
+        self.note(box, "Left stick to fly, right trigger up, left trigger down.", 300).grid(row=1, column=0, sticky="w", pady=(0, 2))
         for line, action in enumerate(("speed", "my_speed", "enemy_speed", "freeze"), 2):
             self.action_row(box, line, action, pady=1)
-        self.ticks(self.box(right, "Status immunity"), ["no_" + name for name in AILMENTS],
+        self.ticks(self.box(right, "Status immunity"), ["no_" + name for name in AILMENTS], columns=3,
                    texts={"no_" + name: name.capitalize() for name in AILMENTS})
+        self.build_new_game(self.box(right, "New game"))
 
     def build_player(self, frame):
         tk, ttk = self.tk, self.ttk
@@ -6744,10 +7243,10 @@ class Window:
         page = ttk.Frame(frame)
         page.grid(row=0, column=0, sticky="ew")
         box = self.box(page, "Locked-on target")
-        box.columnconfigure(0, weight=1)
+        box.columnconfigure(1, weight=1)                 # each bar beside its number, so the tab stays short
         self.main_text = tk.StringVar(value="Not locked on")
         top = ttk.Frame(box)
-        top.grid(row=0, column=0, sticky="ew")
+        top.grid(row=0, column=0, columnspan=2, sticky="ew")
         ttk.Label(top, textvariable=self.main_text).pack(side="left", padx=(0, 16))
         self.main_fx = {}
         for name in dict.fromkeys(TARGET_STATUS.values()):
@@ -6757,12 +7256,13 @@ class Window:
         self.main_bars = {}
         for row, name in enumerate(TARGET_BARS):
             label = tk.StringVar(value=name)
-            ttk.Label(box, textvariable=label).grid(row=1 + 2 * row, column=0, sticky="w", pady=(4, 0))
+            ttk.Label(box, textvariable=label, width=60 if name == "Poise" else 26).grid(
+                row=1 + row, column=0, columnspan=2 if name == "Poise" else 1, sticky="w")
             if name == "Poise":         # text only
                 self.main_bars[name] = (label, None, None)
                 continue
             bar = tk.Canvas(box, width=BAR_WIDTH, height=12, bg="#2b2b2b", highlightthickness=0)
-            bar.grid(row=2 + 2 * row, column=0, sticky="ew")          # stretches with the window
+            bar.grid(row=1 + row, column=1, sticky="ew")          # stretches with the window
             fill = bar.create_rectangle(0, 0, 0, 12, width=0, fill=BAR_COLOURS[name])
             self.main_bars[name] = (label, bar, fill)
         self.target_window = None
@@ -6786,7 +7286,7 @@ class Window:
         ttk.Checkbutton(hp, text=self.labels["tgt_freeze"], variable=self.checks["tgt_freeze"],
                         command=lambda: self.send("action", ("tgt_freeze",))).pack(side="right")
 
-        box = self.box(page, "Repeat attack")
+        box = self.box(page, "Repeat last action")
         box.columnconfigure(1, weight=1)
         self.action_row(box, 0, "atk_repeat")
         self.action_button(box, "atk_pick", width=16).grid(row=0, column=2, sticky="e")
@@ -6844,8 +7344,9 @@ class Window:
         ttk.Label(row, textvariable=self.destination, foreground=COLOURS["gold"]).pack(side="left")
         self.note(frame, "Or double-click a place. Boss and story progress stay as they are.").grid(
             row=2, column=0, sticky="w", pady=(4, 0))
-        box = ttk.LabelFrame(frame, text=OWN_SPOTS, padding=6)
-        box.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        page = ttk.Frame(frame)
+        page.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        box = self.box(page, OWN_SPOTS)
         self.spot_name = tk.StringVar(value="")
         ttk.Entry(box, textvariable=self.spot_name, width=34).grid(row=0, column=0, padx=(0, 6))
         ttk.Button(box, text="Save here", width=10,
@@ -6889,7 +7390,7 @@ class Window:
         self.kinds = PickList(tk, ttk, left, self.kind, height=16, width=22, on_pick=self.kind_chosen, scroll=False)
         self.kinds.frame.pack(anchor="w", pady=(6, 0))
         self.kinds.configure(values=[name for name, _ in KIND_NAMES])
-        self.weapon_box = PickList(tk, ttk, right, self.weapon, height=21, width=40, on_pick=self.weapon_chosen)
+        self.weapon_box = PickList(tk, ttk, right, self.weapon, height=19, width=40, on_pick=self.weapon_chosen)
         self.weapon_box.frame.pack(anchor="w")
         self.weapon_box.configure(values=list(self.catalogs["Weapon"]))
         low = ttk.Frame(frame)
@@ -6928,8 +7429,7 @@ class Window:
             box = self.box(page, title)
             for action in actions:
                 self.action_button(box, action, width=17).pack(side="left", padx=(0, 6))
-        self.note(page, "Opens the game's own menu, wherever you are. Close it with the controller, as usual.\n"
-                        "Everything a merchant ever sells is there from the start.").pack(anchor="w", pady=(8, 0))
+        self.note(page, "Opens the game's own menu, wherever you are, with everything a merchant ever sells.").pack(anchor="w", pady=(6, 0))
 
     def build_world(self, frame):
         tk, ttk = self.tk, self.ttk
@@ -6951,7 +7451,6 @@ class Window:
         self.action_button(both, "all_pwwt", width=16).pack(pady=(4, 0))
         self.note(box, "Set it in the Nexus: a world takes it when you next enter.").grid(
             row=len(WORLDS), column=0, columnspan=4, sticky="w", pady=(4, 0))
-        self.build_new_game(self.box(page, "New game"))
         box = self.box(page, "Shortcuts")
         for action in ("phalanx_door", "idol_priest", "skip_tutorial"):
             self.action_button(box, action, width=None).pack(side="left", padx=(0, 6))
@@ -7046,29 +7545,24 @@ class Window:
         self.sw_name = tk.StringVar(value=saved.get("name") if saved.get("name") in weapons else weapons[0])
         self.sw_infusion, self.sw_upgrade = tk.StringVar(value="None"), tk.StringVar(value="0")   # the start weapon is plain
         self.sw_filter = tk.StringVar(value="")
+        self.ticks(box, ("new_items",))
         top = ttk.Frame(box)
-        top.grid(row=0, column=0, sticky="w")
-        ttk.Label(top, text="Search weapons:").pack(side="left")
-        search = ttk.Entry(top, textvariable=self.sw_filter, width=20)
+        top.grid(row=1, column=0, sticky="w", pady=(2, 0))
+        ttk.Label(top, text="Search").pack(side="left")
+        search = ttk.Entry(top, textvariable=self.sw_filter, width=14)
         search.pack(side="left", padx=(6, 4))
         search.bind("<KeyRelease>", self.sw_filtered)
         ttk.Button(top, text="Clear", width=6, command=self.sw_cleared).pack(side="left")
-        pick = ttk.Frame(box)
-        pick.grid(row=1, column=0, sticky="w", pady=(4, 0))
-        self.checks["new_items"] = tk.BooleanVar(value=False)
-        ttk.Checkbutton(pick, text="", variable=self.checks["new_items"], width=0,
-                        command=lambda: self.send("action", ("new_items",))).pack(side="left")
-        self.sw_box = ttk.Combobox(pick, textvariable=self.sw_name, state="readonly", width=34, values=weapons, height=22)
-        self.sw_box.pack(side="left")
+        self.sw_box = ttk.Combobox(box, textvariable=self.sw_name, state="readonly", width=30, values=weapons, height=22)
+        self.sw_box.grid(row=2, column=0, sticky="ew", pady=(4, 2))
         self.sw_box.bind("<<ComboboxSelected>>", self.sw_weapon_chosen)
-        ttk.Label(pick, text=" Spawn weapon").pack(side="left")
-        for line, action in enumerate(("new_ng", "start_pbwt", "start_pwwt"), start=2):
+        for line, action in enumerate(("new_ng", "start_pbwt", "start_pwwt"), start=3):
             self.checks[action] = tk.BooleanVar(value=False)
             widget = ttk.Checkbutton(box, text=self.labels[action], variable=self.checks[action],
                                      command=lambda a=action: self.send("action", (a,)))
             widget.grid(row=line, column=0, sticky="w", pady=(2, 0))
         self.start_text = tk.StringVar(value="")
-        ttk.Label(box, textvariable=self.start_text, foreground="#8a8a8a").grid(row=5, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(box, textvariable=self.start_text, foreground="#8a8a8a").grid(row=6, column=0, sticky="w", pady=(4, 0))
         self.sw_weapon_chosen()
 
     def build_settings(self, frame):
@@ -7085,8 +7579,10 @@ class Window:
         box = self.box(page, "Updates")
         self.test_builds = tk.BooleanVar(value=bool(self.settings.get("test_builds")))
         self.test_check = ttk.Checkbutton(box, text="Get test builds", variable=self.test_builds, command=self.test_builds_picked)
+        ttk.Checkbutton(box, text="Check for updates when the app starts", variable=self.update_start,
+                        command=lambda: self.keep_setting("update_check", self.update_start.get())).pack(anchor="w")
         self.test_check.pack(anchor="w")
-        self.note(box, "Check for updates, at the top right, then also offers the newest test build.").pack(anchor="w", pady=(2, 0))
+        self.note(box, "With test builds, you are also offered changes that are not released yet.").pack(anchor="w", pady=(2, 0))
 
     def paint_tabs(self, book, hover=None):
         try:
@@ -7130,9 +7626,10 @@ class Window:
                 families = set(tkfont.families())
                 face = next((f for f in ("Segoe UI", "Tahoma", "Verdana", "Arial") if f in families), None)
                 if face:
-                    self.tab_font, self.title_font = (face, 10), (face, 14)
+                    self.tab_font = (face, 10)                   # the tabs stay a little bigger
+                    self.title_font = next((f for f in TITLE_FONTS if f in families), face)
                     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
-                        tkfont.nametofont(name).configure(family=face, size=10)
+                        tkfont.nametofont(name).configure(family=face, size=9)          # as in the two other tools
             except Exception:
                 face = None
             c = COLOURS
@@ -7147,12 +7644,13 @@ class Window:
             style.configure("Outer.TLabel", background=BG, foreground=TEXT)
             style.configure("Info.TFrame", background=PANEL)
             style.configure("Info.TLabel", background=PANEL, foreground=TEXT)
-            style.configure("TLabelframe", background=CARD, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD)
-            style.configure("TLabelframe.Label", background=CARD, foreground=GOLD, font=(face or "TkDefaultFont", 11, "bold"))
+            style.configure("Line.TFrame", background=LINE)
+            style.configure("Heading.TLabel", background=CARD, foreground=GOLD, font=(face or "TkDefaultFont", 10, "bold"))
             style.configure("TNotebook", background=BG, bordercolor=LINE, lightcolor=CARD, darkcolor=CARD,
                             borderwidth=1, tabmargins=(0, 0, 0, 0))
             style.configure("TButton", background=PANEL, foreground=TEXT, bordercolor=LINE, lightcolor=PANEL,
-                            darkcolor=PANEL, padding=(8, 3))
+                            darkcolor=PANEL, padding=(8, 2))
+            style.configure("Key.TButton", padding=(4, 0))
             style.map("TButton", background=[("pressed", "#6e1a1a"), ("active", RED)],
                       lightcolor=[("pressed", "#6e1a1a"), ("active", RED)], darkcolor=[("pressed", "#6e1a1a"), ("active", RED)],
                       foreground=[("active", "#ffffff")])
@@ -7177,7 +7675,7 @@ class Window:
                                    ("*TCombobox*Listbox.selectForeground", "#ffffff"), ("*Canvas.background", CARD)):
                 root.option_add(pattern, value)
             if face:
-                root.option_add("*Listbox.font", (face, 10))
+                root.option_add("*Listbox.font", (face, 9))
         except Exception as e:
             log("style not applied: %s" % e)
 
@@ -7461,7 +7959,7 @@ class Window:
         box = ttk.Frame(win, padding=8)
         box.grid()
         self.target_text = tk.StringVar(value="Not locked on")
-        ttk.Label(box, textvariable=self.target_text, width=30, justify="left").grid(
+        ttk.Label(box, textvariable=self.target_text, width=30, justify="left", font=("Segoe UI", 10)).grid(
             row=0, column=0, sticky="w")
         row = ttk.Frame(box)
         row.grid(row=20, column=0, sticky="w", pady=(6, 0))
@@ -7474,7 +7972,7 @@ class Window:
         self.target_bars = {}
         for row, name in enumerate(TARGET_BARS, start=1):
             label = tk.StringVar(value=name)
-            ttk.Label(box, textvariable=label, width=30).grid(row=2 * row - 1, column=0, sticky="w", pady=(4, 0))
+            ttk.Label(box, textvariable=label, width=30, font=("Segoe UI", 10)).grid(row=2 * row - 1, column=0, sticky="w", pady=(4, 0))
             if name == "Poise":         # text only
                 self.target_bars[name] = (label, None, None)
                 continue
@@ -7612,6 +8110,8 @@ class Window:
             if self.settings.get(action) != speed.chosen:
                 self.settings[action] = speed.chosen
                 save_settings(self.settings)
+        if engine.position.saved and self.settings.get("position") != list(engine.position.saved):
+            self.keep_setting("position", list(engine.position.saved))
         if self.shown_spots != engine.spots_changed:
             self.shown_spots = engine.spots_changed
             self.show_places()
@@ -7629,7 +8129,7 @@ class Window:
         for action, var in self.key_labels.items():
             if engine.capturing == action:
                 var.set("press a key...")
-                self.message.set("Press the new hotkey. Esc cancels, Delete removes it.")
+                self.message.set("Press the new hotkey. Esc cancels, Backspace or Delete clears it.")
             else:
                 var.set(engine.keys[action] or "-")
         self.info.set(engine.info)
@@ -7640,6 +8140,9 @@ class Window:
         text, colour = LINKS[engine.link]
         self.link.set("\u25cf " + text)
         self.link_label.configure(foreground=colour)
+        room = self.head.winfo_width() - self.link_label.winfo_reqwidth()       # a long message wraps, the window stays as wide
+        if room > 300:
+            self.info_label.configure(wraplength=room - 100)
         while not engine.messages.empty():
             self.message.set(engine.messages.get())
         self.root.after(100, self.refresh)
@@ -7647,13 +8150,14 @@ class Window:
     # ------------------------------------------------------------ updates
 
     def build_updater(self, bar):
-        """The version, and a button that looks for a newer one on GitHub (only when pressed; nothing runs by itself).
-        What it finds is said at the bottom of the window."""
+        """The version, and a button that looks for a newer one on GitHub. The app also looks once when it starts, unless
+        that is unticked on the Settings tab. What it finds is said at the bottom of the window."""
         self.update_button = self.ttk.Button(bar, text="Check for updates", command=self.update_clicked)
         self.update_button.pack(side="right")
         self.ttk.Label(bar, text="v%s" % VERSION, foreground="#8f8878", style="Outer.TLabel").pack(side="right", padx=(10, 8))
         self.update_found, self.update_busy = None, False
         self.update_events = queue.Queue()
+        self.update_start = self.tk.BooleanVar(value=self.settings.get("update_check") is not False)
 
     def test_builds_picked(self):
         """Also offer the test build made after every change. What was found before the tick changed no longer counts."""
@@ -7679,19 +8183,22 @@ class Window:
         self.update_busy = True
         self.update_button.configure(state="disabled")
         self.test_check.configure(state="disabled")
-        self.message.set(text)
+        if text:
+            self.message.set(text)
         release, test_builds = self.update_found, self.test_builds.get()
 
-        def work():
+        def work(release=release):
             try:
-                if kind == "check":
-                    self.update_events.put(("found", fetch_newest(test_builds)))
+                if kind in ("check", "startup"):
+                    release = fetch_newest(test_builds)
+                    self.update_events.put(("quiet" if kind == "startup" and not is_newer(release["version"], VERSION)
+                                            else "found", release))
                 else:
                     install_update(release)
                     self.update_events.put(("restart", None))
             except Exception as e:                       # shown in the window; the details go to the log
                 log("update %s failed: %r" % (kind, e))
-                self.update_events.put(("error", update_error_text(e)))
+                self.update_events.put(("quiet" if kind == "startup" else "error", update_error_text(e)))
         threading.Thread(target=work, daemon=True).start()
         self.root.after(150, self.update_poll)
 
@@ -7711,6 +8218,8 @@ class Window:
                                              else "Open download page")
             else:
                 self.message.set("You have the latest version.")
+        elif kind == "quiet":                            # looked by itself, and there is nothing to say
+            pass
         elif kind == "restart":
             self.message.set("Restarting...")
             self.root.after(300, self.close)
@@ -7776,6 +8285,11 @@ def main():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DemonsToolsClassic")
     except (AttributeError, OSError):
         pass
+    if header_file("CormorantGaramond_600SemiBold.ttf"):
+        try:    # for this program only: nothing is installed
+            ctypes.windll.gdi32.AddFontResourceExW(header_file("CormorantGaramond_600SemiBold.ttf"), 0x10, None)
+        except (AttributeError, OSError):
+            pass
     root = tk.Tk()
     if os.path.isfile(ICON_PATH):
         try:

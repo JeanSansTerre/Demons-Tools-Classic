@@ -18,13 +18,15 @@ for the hidden views and for repeating enemy attacks: you install it with a butt
 3. Press **Start game** (it finds Soulbrandt.exe, or asks where it is), or start Soulbrandt yourself.
    The window attaches by itself and says so at the top.
 4. Tick what you want. Things that need a loaded character take effect once you are in game.
-5. Hotkeys are set on the **Hotkeys** tab (none are set by default) and work while the game has the focus.
+5. Hotkeys are set on the **Hotkeys** tab (none are set by default): click a key to change it. They work whatever window is
+   in front, also before the game runs. Tick **Only in the game** there if you don't want that.
 
 You need Soulbrandt with the US version of the game (BLUS30443). Windows may warn about the exe because the program
 reads and writes another program's memory; that is how it works.
 
-**Updates:** the window shows its version at the top right. **Check for updates** asks GitHub for the latest release, only
-when you press it, and nothing else in the program goes online. If there is a newer version the button becomes
+**Updates:** the window shows its version at the top right. The app asks GitHub for the latest release when it
+starts (you can turn that off on the **Settings** tab) and when you press **Check for updates**. Nothing else in the program
+goes online. If there is a newer version the button becomes
 **Update to x.y.z**: it downloads the new exe, swaps it in, closes the window and starts the new one. Your
 settings, hotkeys and saved spots are kept. (Run from the `.pyw` instead of the exe, the button opens the
 download page.)
@@ -38,25 +40,27 @@ Settings, hotkeys, your saved spots and a log are written next to the exe
 
 ## What it does
 
-The tabs are named and ordered like those of Hunter's Practice Tool and Tools of P. **Disable all**, at the top, turns
+The tabs are named and ordered like those of Hunter's Practice Tool and Tools of P. What you tick stays ticked until
+you close the app, also when the game closes (except **Freeze game**). **Disable all**, at the top right, turns
 every cheat off, and **Quitout** goes back to the title without saving.
 
-**Cheats**: for you, no death, no damage, no roll or backstep, infinite stamina, MP, items, arrows, durability and
+**Cheats**: for you, no death, no damage, one-shot kill, no roll or backstep, infinite stamina, MP, items, arrows, durability and
 poise (hits hurt but don't stagger you), and immunity to poison, plague and bleed. For everyone, no death and no damage.
-For enemies, AI off and one hit kills. No clip (fly with the controller: left stick moves, right stick up and down).
+For enemies, **Disable AI**. No clip (fly with the controller: left stick moves, right trigger up,
+left trigger down; switching it off puts you on the ground straight below, without fall damage).
 Game speed from 0.01x to 5x, a separate speed for you and for the enemies (in fact everyone but you; it applies to steps,
 attacks and rolls, not to falling), with faster / slower hotkeys, and freeze the game (it all but stops, loading screens
-and Quitout included, until you untick it).
+and Quitout included, until you untick it). Start options for new characters: a chosen starting weapon, NG+5, all Pure Black
+or all Pure White (they begin unticked every time the app starts).
 
 **Player**: set your own HP (and full HP / CRR buttons), souls and stats, body form, repair or break what is in either
-hand, save and load position.
+hand, save and load position (kept when you close the app).
 
 **Enemies**: for the locked-on enemy, live bars for HP, bleed, poison and plague with status indicators, and whether hits
 stagger it (also in a small always-on-top Target window), set HP (full, 75, 50, 25 %), kill and freeze. With the game mod from the
 **Settings** tab, also: repeat its last attack, or pick which attack it does (see below).
 
-**World**: world tendency per archstone (and all Pure Black / Pure White), start options for new characters (a chosen
-starting weapon, NG+5, all Pure Black or all Pure White; they begin unticked every time the app starts), open the Phalanx
+**World**: world tendency per archstone (and all Pure Black / Pure White), open the Phalanx
 door, kill the Fool's Idol dregling, skip the tutorial.
 
 **Warps**: archstones and fog gates, world by world, and your own saved spots.
@@ -72,7 +76,7 @@ anywhere. These are the game's own menus: you pay as usual, and close them with 
 
 **Hotkeys**: every action with its key.
 
-**Settings**: where Soulbrandt is, the game mod, test builds.
+**Settings**: where Soulbrandt is, the game mod, updates and test builds.
 
 ## Hidden views in the game
 
@@ -105,7 +109,7 @@ again, and uses it to draw other things players never see. It needs Soulbrandt 0
 The same plugin can make an enemy do one attack over and over, to practise against it. On the **Enemies** tab, with the
 plugin running and the enemy locked on:
 
-- **Repeat last attack**: it keeps doing what it did last. If it hasn't attacked yet, it repeats its first one.
+- **Repeat last action**: it keeps doing what it did last. If it hasn't attacked yet, it repeats its first one.
 - **Pick next attack**: it chooses by itself again, and the next attack it does becomes the repeated one.
 - **Attack**: a list of what this kind of enemy has done since you started the game. Pick one, or **Its own choice** to
   stop. The game has numbers for most attacks, not names; **Last attack** below the list tells you which one you just saw.
@@ -113,7 +117,7 @@ plugin running and the enemy locked on:
 The enemy finishes what it is doing first, and walks up to you when the attack needs it. When it can't do the attack (it
 is flying, for example), it does something else and tries again. The choice stays when you lock on to another enemy of
 the same kind, and only the enemy you locked on to last is affected. There are hotkeys for all of it: **Repeat last
-attack**, **Pick next attack** and **Attack list: next one**. Attacks that belong to a boss's scripted scenes can't be
+action**, **Pick next attack** and **Attack list: next one**. Attacks that belong to a boss's scripted scenes can't be
 repeated.
 
 ## About the plugin
