@@ -359,27 +359,46 @@ def pointer_ok(a):
     return (0x00010000 <= a < 0x50000000 or 0xD0000000 <= a < 0xE0000000) and a % 4 == 0
 
 
-def characters(mem):
-    """Return (your character, every character in the area)."""
+def own_character(mem):
+    """Your character, without going through everyone else in the area (one read for each of them)."""
+    return manager_and_player(mem)[1]
+
+
+def manager_and_player(mem):
     manager = mem.words(CHR_MAN, 1)[0]
     if not pointer_ok(manager):
         raise CheatError("no character found: load your save first")
     player = mem.words(manager + PLAYER, 1)[0]
     if not pointer_ok(player):
         raise CheatError("no character found: load your save first")
+    return manager, player
+
+
+WALK_AGE = 0.02     # seconds: the jobs of one pass share one look at the list of characters
+
+
+def characters(mem):
+    """Return (your character, every character in the area)."""
+    manager, player = manager_and_player(mem)
+    now = time.monotonic()
+    at, whose, before = getattr(mem, "walk", (0.0, None, None))
+    if whose == (manager, player) and now - at < WALK_AGE:
+        return player, list(before)
     array = mem.words(manager + LIST_ARRAY, 1)[0]
     count = mem.words(manager + LIST_COUNT, 1)[0]
-    found = [player]
+    found, seen = [player], {player}
     if pointer_ok(array) and 0 < count <= 4096:
         for c in mem.words(array, count):
-            if not pointer_ok(c) or c in found:
+            if not pointer_ok(c) or c in seen:
                 continue
+            seen.add(c)
             try:
                 hp, max_hp = mem.words(c + HP, 2)
             except CheatError:
                 continue
             if 0 < max_hp < 10000000 and hp <= max_hp:   # looks like a character
                 found.append(c)
+    mem.walk = (now, (manager, player), tuple(found))
     return player, found
 
 
@@ -436,7 +455,7 @@ class Cheats:
 def set_hp(mem, require_offline, percent):
     """Set your HP once, to a share of your current maximum."""
     require_offline()
-    player, _ = characters(mem)
+    player = own_character(mem)
     hp, max_hp = mem.words(player + HP, 2)
     if not (0 < hp <= max_hp):
         raise CheatError("your character is dead or still loading")
@@ -453,7 +472,7 @@ def crr_hp(max_hp):
 def set_hp_crr(mem, require_offline):
     """Set your HP once to the highest value that still counts as below 30%."""
     require_offline()
-    player, _ = characters(mem)
+    player = own_character(mem)
     hp, max_hp = mem.words(player + HP, 2)
     if not (0 < hp <= max_hp):
         raise CheatError("your character is dead or still loading")
@@ -465,7 +484,7 @@ def set_hp_crr(mem, require_offline):
 def set_hp_value(mem, require_offline, value):
     """Set your HP once, to a number (kept between 1 and your current maximum)."""
     require_offline()
-    player, _ = characters(mem)
+    player = own_character(mem)
     hp, max_hp = mem.words(player + HP, 2)
     if not (0 < hp <= max_hp):
         raise CheatError("your character is dead or still loading")
@@ -492,7 +511,7 @@ class Extras:
     def update_refill(self):
         if not any(self.refill.values()):
             return
-        player, _ = characters(self.mem)
+        player = own_character(self.mem)
         if self.mem.words(player + HP, 1)[0] == 0:
             return
         for field, on in self.refill.items():
@@ -608,7 +627,7 @@ class Position:
 
     def _player(self):
         self.require_offline()
-        player, _ = characters(self.mem)
+        player = own_character(self.mem)
         hp, max_hp = self.mem.words(player + HP, 2)
         if not (0 < hp <= max_hp):
             raise CheatError("your character is dead or still loading")
@@ -1225,7 +1244,7 @@ class NoClip:
         if self.checked is None or now - self.checked >= self.OFFLINE_EVERY:
             self.require_offline()
             self.checked = now
-        player, _ = characters(self.mem)
+        player = own_character(self.mem)
         hp, max_hp = self.mem.words(player + HP, 2)
         if not 0 < hp <= max_hp:
             self.pos = self.last = None
@@ -1490,7 +1509,7 @@ def return_to_title(mem, require_offline):
     one (the game itself refills HP and MP on death). In the tutorial: never ask for a
     save."""
     require_offline()
-    player, _ = characters(mem)
+    player = own_character(mem)
     area = current_area(mem)
     manager = game_manager(mem)
     if mem.words(manager + NEXT_AREA, 1)[0] != 0xFFFFFFFF:
@@ -1571,7 +1590,7 @@ class Stats:
         self.share = {}     # bar: (the maximum we wrote, its exact value before rounding)
 
     def _person(self):
-        player, _ = characters(self.mem)
+        player = own_character(self.mem)
         data = self.mem.words(GAME_DATA, 1)[0]
         person = self.mem.words(data + PERSON, 1)[0] if pointer_ok(data) else 0
         if not pointer_ok(person) or self.mem.words(player + CHR_PERSON, 1)[0] != person:
@@ -4528,11 +4547,14 @@ class Target:
         for key in [k for k in self.top if k[0] not in found]:
             del self.top[key]                       # gone from the area: its address may be reused
         for c in found:
-            if c != player:
-                for name in METERS:
-                    value = self.mem.words(c + METERS[name], 1)[0]
-                    if value <= 100000 and (c, name) not in self.top:
-                        self.top[(c, name)] = value
+            if c == player or all((c, name) in self.top for name in METERS):
+                continue                            # already known: nothing to read
+            first = min(METERS.values())
+            words = self.mem.words(c + first, (max(METERS.values()) - first) // 4 + 1)      # they sit side by side
+            for name, at in METERS.items():
+                value = words[(at - first) // 4]
+                if value <= 100000 and (c, name) not in self.top:
+                    self.top[(c, name)] = value
 
     def meter(self, c, name):
         """(value, top) of a resistance meter, the value never below 0."""
@@ -5727,6 +5749,7 @@ class Engine:
         self.target = Target(self.mem, self.require_offline)
         watching = getattr(self, "target_watch", False)      # the target window stays open
         self.target_info, self.target_watch, self.next_target, self.next_look = None, watching, 0.0, 0.0
+        self.next_learn = 0.0
         self.hp_now, self.next_hp = None, 0.0
         self.seen_effects = set()
         chosen = self.speed.chosen if hasattr(self, "speed") else saved_speed()
@@ -6045,7 +6068,7 @@ class Engine:
                 self.say(self.attacks.pick(argument))
             elif command == "target_watch":
                 self.target_watch = bool(argument)
-                self.target_info = None
+                self.target_info, self.next_look = None, 0.0
             elif command == "add_item":
                 self.add_item(*argument)
             elif command == "destination":
@@ -6091,9 +6114,9 @@ class Engine:
             self.next_stats = now + 0.5
             self.read_stats()
             self.read_tendency()
-        if self.target_watch and now >= self.next_look:
+        if now >= self.next_look:
             self.next_look = now + 0.25
-            self.read_target()
+            self.read_target(now)
         if now >= self.next_hp:
             self.next_hp = now + 0.25
             self.read_hp()
@@ -6110,24 +6133,32 @@ class Engine:
         """Your HP and its maximum, for the Player tab (None when there is no character)."""
         try:
             ready = self.link == "attached" and in_level(self.mem)
-            player = characters(self.mem)[0] if ready else None
+            player = own_character(self.mem) if ready else None
             self.hp_now = tuple(self.mem.words(player + HP, 2)) if player else None
         except (CheatError, OSError):
             self.hp_now = None
 
-    def read_target(self):
+    def read_target(self, now):
+        """The locked-on enemy, in full while the Enemies tab or the Target window shows it. Otherwise only what has to
+        be known all the time: every enemy's full meters, and for the game mod which enemy it is."""
+        character = None
         try:
             ready = self.link == "attached" and in_level(self.mem)
-            if ready:
+            if ready and (self.target_watch or now >= self.next_learn):
+                self.next_learn = now + 1.0
                 self.target.learn()
-            self.target_info = self.target.read() if ready else None
+            self.target_info = self.target.read() if ready and self.target_watch else None
+            if self.target_info:
+                character = self.target_info["character"]
+            elif ready and not self.target_watch and (self.attacks.on() or self.hitboxes.running()):
+                character = self.target.find()
             for effect in (self.target_info or {}).get("effects", ()):
                 if effect[0] not in TARGET_STATUS and effect[0] not in self.seen_effects:
                     self.seen_effects.add(effect[0])      # for finding the bleed id and the like
                     log("target effect %d (state %d) is not named yet" % (effect[0], effect[1]))
         except (CheatError, OSError):
             self.target_info = None
-        self.attacks.follow((self.target_info or {}).get("character"))
+        self.attacks.follow(character)
 
     def target_hp_pct(self, percent):
         try:
@@ -6594,7 +6625,7 @@ class Window:
         holder.columnconfigure(0, weight=1)
         tab_bar = ttk.Frame(holder, style="Outer.TFrame")
         tab_bar.grid(row=0, column=0, sticky="w")
-        book = ttk.Notebook(holder)
+        book = self.book = ttk.Notebook(holder)
         book.grid(row=1, column=0, sticky="ew")
         try:
             ttk.Style().layout("TNotebook.Tab", [])          # the tab buttons are drawn below instead: framed, equal, a gap apart
@@ -6641,7 +6672,7 @@ class Window:
         root.after(100, lambda: self.style_title_bar(root))         # once the window exists
         root.after(700, lambda: self.style_title_bar(root))
         self.started = True
-        self.send("target_watch", True)                  # the Enemies tab shows the locked-on enemy too
+        self.target_shown = False
         self.refresh()
         if self.update_start.get() and getattr(sys, "frozen", False):
             root.after(1500, lambda: self.update_busy or self.update_found or self.update_job("startup", ""))
@@ -7647,12 +7678,21 @@ class Window:
             widget.bind("<Button-3>", lambda e: self.close_target())
         self.place_window(win, "target_position", (40, 40))
         win.protocol("WM_DELETE_WINDOW", self.close_target)
-        self.send("target_watch", True)
+        self.watch_target()
 
     def close_target(self):
         if self.target_window is not None:
             self.target_window.destroy()
             self.target_window = None
+            self.watch_target()
+
+    def watch_target(self):
+        """The locked-on enemy is only read in full while something shows it: the Target window or the Enemies tab."""
+        shown = self.target_window is not None or (
+            self.root.state() != "iconic" and self.book.index("current") == TABS.index("Enemies"))
+        if shown != self.target_shown:
+            self.target_shown = shown
+            self.send("target_watch", shown)
 
     def set_my_hp(self, event=None):
         """Your HP from the box (the arrows, Enter, or leaving the box). Only when it is not what the game has."""
@@ -7736,6 +7776,7 @@ class Window:
         self.remember_window(self.root, "main_position")
         kind = engine.start.kind
         self.start_text.set("Character: %s" % kind if kind else "Character: none yet")
+        self.watch_target()
         self.show_target()
         self.show_attacks()
         if self.target_window is not None:
