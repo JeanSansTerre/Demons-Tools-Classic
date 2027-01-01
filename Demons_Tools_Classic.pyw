@@ -1453,7 +1453,7 @@ class NoClip:
             return
         (player, ours), self.safe = self.safe, None
         try:
-            if ours and own_character(self.mem) == player:
+            if ours and characters(self.mem)[0] == player:
                 flags = self.mem.words(player + FLAGS_LOW, 1)[0]
                 self.mem.poke(player + FLAGS_LOW, flags & ~ours)
         except (CheatError, OSError):
