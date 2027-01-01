@@ -9,7 +9,7 @@ for the hidden views and for repeating enemy attacks: you install it with a butt
 
 > **Offline only.** The app refuses to change anything while the game is online. Back up your save before using
 > anything that edits your character or inventory. Use it at your own risk.
-<img width="539" alt="The app's window, on the Cheats tab" src="docs/app-window.png" />
+<img width="630" alt="The app's window, on the Cheats tab" src="docs/app-window-compact.png" />
 
 ## Use
 
