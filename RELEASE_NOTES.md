@@ -10,6 +10,7 @@ Demon's Tools Classic now works like Hunter's Practice Tool and Tools of P, so t
 - Hotkeys: click a key to change it. All the hotkeys of the Cheats tab are on one page.
 - The New game options are on the Cheats tab, and **Disable all** is at the top right.
 - New names: Disable AI, One-shot kill (now under **You** on the Cheats tab), Repeat last action.
+- Lighter on the game: details about the locked-on enemy are only read while the Enemies tab or the Target window shows them.
 
 **New**
 - **Only in the game** (Hotkeys tab): tick it if hotkeys should only work while the game or the app is in front.
